@@ -20,6 +20,10 @@ name: core-oj-reconcile-paid-sessions
         description: "starfire-core ref (branch, tag or SHA) the scripts are checked out from; scheduled runs use main"
         type: string
         default: main
+  # Run when this file changes, so an edit is proved working at once rather than at the next scheduled slot.
+  push:
+    paths:
+      - .github/workflows/core-oj-reconcile-paid-sessions.yml
 
 permissions:
   contents: read
@@ -38,7 +42,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}
       ALERT_CHANNEL: C0BLV397CH4
-      TWIN_REF: ${{ inputs.core_ref || 'main' }}
+      TWIN_REF: ${{ inputs.core_ref || 'claude/project-thread-sa1k9s' }}
     steps:
       - uses: actions/checkout@v4
       - name: Checkout starfire-core
@@ -46,7 +50,7 @@ jobs:
         with:
           repository: BetterSocieties/starfire-core
           token: ${{ secrets.GH_PAT }}
-          ref: ${{ inputs.core_ref || 'main' }}
+          ref: ${{ inputs.core_ref || 'claude/project-thread-sa1k9s' }}
           path: core
           fetch-depth: 1
       - name: This copy is byte-identical to its twin in starfire-core
