@@ -1,0 +1,83 @@
+# Twin for BetterSocieties/starfire-watch/.github/workflows/core-oj-reconcile-paid-sessions.yml (the repo that gets scheduled runners).
+# Hourly: every paid OpsJuice assessment of the last 3 days must have a DELIVERED payment confirmation email. Paid sessions come from Stripe,
+# the send records from the D1 ledger (oj_events, source send, kind email_sent), delivery from Resend. scripts/oj-reconcile-paid-sessions.py
+# has the rules. It reads only and mails no payer.
+# The public log carries counts only: session ids, addresses and the alert text never reach it. The run is one script,
+# scripts/oj-reconcile-run.sh, whose whole output goes through scripts/public-log-filter.py --safe-lines --counts; the raw report stays on the runner.
+# Alerts go through the alert relay (scripts/oj-reconcile-alert.sh, channel C0BLV397CH4): a new, reminded or recovered finding, or a job error
+# that changed class, once. The alerted ids and the standing job error live in an Actions cache, so a standing finding is not re-announced hourly.
+# Dead-man switch: Healthchecks check oj-reconcile-paid-sessions (period 1 h, grace 30 min). Its ping URL is the vault key OJ_RECONCILE_HC_URL,
+# a secret. A whole good run pings it, a job error or a setup gap pings <url>/fail; while the key is absent the run prints url_set=0 and pings nothing.
+# Stripe and Resend keys come from the vault too; the D1 ledger is read with this repo's Cloudflare secrets.
+# Off-peak minute, never :00 (GitHub delays or drops top-of-hour schedules).
+name: core-oj-reconcile-paid-sessions
+"on":
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: "starfire-core ref (branch, tag or SHA) the scripts are checked out from; scheduled runs use main"
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-oj-reconcile-paid-sessions
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      STARFIRE_VAULT_URL: https://starfire-vault.dark-wildflower-46d6.workers.dev
+      STARFIRE_VAULT_BEARER: ${{ secrets.VAULT_BEARER }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}
+      ALERT_CHANNEL: C0BLV397CH4
+      TWIN_REF: ${{ inputs.core_ref || 'main' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout starfire-core
+        uses: actions/checkout@v4
+        with:
+          repository: BetterSocieties/starfire-core
+          token: ${{ secrets.GH_PAT }}
+          ref: ${{ inputs.core_ref || 'main' }}
+          path: core
+          fetch-depth: 1
+      - name: This copy is byte-identical to its twin in starfire-core
+        run: |
+          twin=core/ops/watch-twin/core-oj-reconcile-paid-sessions.yml
+          if [ ! -f "$twin" ]; then echo "::error::no $twin at starfire-core ref $TWIN_REF: merge the starfire-core PR that carries the twin first"; exit 1; fi
+          diff -u "$twin" .github/workflows/core-oj-reconcile-paid-sessions.yml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Restore the alerted session ids and the standing job error
+        uses: actions/cache/restore@v4
+        with:
+          path: .reconcile-state
+          key: oj-reconcile-alerted-${{ github.run_id }}
+          restore-keys: oj-reconcile-alerted-
+      - name: Fixture (the script's own self-test; a failure becomes a job error in the next step)
+        working-directory: core
+        run: |
+          rc=0
+          python3 -I scripts/oj-reconcile-paid-sessions.py --self-test > "$RUNNER_TEMP/fixture.txt" 2>&1 || rc=$?
+          echo "$rc" > "$RUNNER_TEMP/fixture.rc"
+          python3 scripts/public-log-filter.py --selftest-line oj_reconcile --rc "$rc" < "$RUNNER_TEMP/fixture.txt"
+      - name: Reconcile, alert and ping the dead-man switch (counts only reach the log)
+        working-directory: core
+        run: |
+          set -o pipefail
+          bash scripts/oj-reconcile-run.sh 2>&1 | python3 scripts/public-log-filter.py --safe-lines --counts
+      - name: Save the alerted session ids and the job error state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .reconcile-state
+          key: oj-reconcile-alerted-${{ github.run_id }}
