@@ -8,7 +8,7 @@
 # that changed class, once. The alerted ids and the standing job error live in an Actions cache, so a standing finding is not re-announced hourly.
 # Dead-man switch: Healthchecks check oj-reconcile-paid-sessions (period 1 h, grace 30 min). Its ping URL is the vault key OJ_RECONCILE_HC_URL,
 # a secret. A whole good run pings it, a job error or a setup gap pings <url>/fail; while the key is absent the run prints url_set=0 and pings nothing.
-# Stripe and Resend keys come from the vault too; the D1 ledger is read with this repo's Cloudflare secrets.
+# Stripe, Resend and the D1 read token (CLOUDFLARE_CODEMODE_MCP_TOKEN) come from the vault too; the account id is this repo's secret.
 # Off-peak minute, never :00 (GitHub delays or drops top-of-hour schedules).
 name: core-oj-reconcile-paid-sessions
 "on":
@@ -40,7 +40,6 @@ jobs:
       STARFIRE_VAULT_URL: https://starfire-vault.dark-wildflower-46d6.workers.dev
       STARFIRE_VAULT_BEARER: ${{ secrets.VAULT_BEARER }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}
       ALERT_CHANNEL: C0BLV397CH4
       TWIN_REF: ${{ inputs.core_ref || 'claude/project-thread-sa1k9s' }}
     steps:
