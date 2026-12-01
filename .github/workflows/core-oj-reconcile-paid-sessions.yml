@@ -41,7 +41,7 @@ jobs:
       STARFIRE_VAULT_BEARER: ${{ secrets.VAULT_BEARER }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       ALERT_CHANNEL: C0BLV397CH4
-      TWIN_REF: ${{ inputs.core_ref || 'claude/project-thread-sa1k9s' }}
+      TWIN_REF: ${{ inputs.core_ref || 'main' }}
     steps:
       - uses: actions/checkout@v4
       - name: Checkout starfire-core
@@ -49,7 +49,7 @@ jobs:
         with:
           repository: BetterSocieties/starfire-core
           token: ${{ secrets.GH_PAT }}
-          ref: ${{ inputs.core_ref || 'claude/project-thread-sa1k9s' }}
+          ref: ${{ inputs.core_ref || 'main' }}
           path: core
           fetch-depth: 1
       - name: This copy is byte-identical to its twin in starfire-core
