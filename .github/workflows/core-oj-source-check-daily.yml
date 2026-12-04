@@ -1,0 +1,88 @@
+# OpsJuice daily source check: is every funnel source still reporting, and what did each count.
+# Map: ventures/opsjuice/analytics/TRACKING-MAP.md in starfire-core. Script: scripts/oj-source-daily-check.py there.
+#
+# Reads Stripe, Cal.com, Retell, Resend, the first-party oj_events ledger (D1) and Cloudflare zone analytics from
+# the vendors themselves, prints one counts-only line per source, appends the day's result as one JSON line to
+# ventures/opsjuice/analytics/source-check.jsonl in starfire-core, and goes red (Slack relay) when a wired source
+# cannot be read or the site beacon goes silent. Sources the map lists as missing print MISSING until wired.
+#
+# Replacement (doctrine, Dec 1 amendment item 6): this replaces core-oj-truth-snapshot-hourly.yml and
+# core-oj-funnel-digest.yml, both disabled since 2026-11-14 with their scripts gone from starfire-core; they are
+# deleted in the same change. 01:23 UTC = 08:23 Bangkok, off the hour because GitHub drops top-of-hour schedules.
+name: core-oj-source-check-daily
+on:
+  schedule:
+    - cron: "23 1 * * *"
+    - cron: "53 13 * * *"   # fallback slot; a second run on one day appends a second line, harmless
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: "starfire-core ref the script is checked out from; scheduled runs use main"
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-oj-source-check-daily
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout starfire-core (the repository the script and the log live in)
+        uses: actions/checkout@v4
+        with:
+          repository: BetterSocieties/starfire-core
+          token: ${{ secrets.GH_PAT }}
+          ref: ${{ inputs.core_ref || 'main' }}
+          path: core
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Read every source
+        working-directory: core
+        env:
+          STARFIRE_VAULT_URL: https://starfire-vault.dark-wildflower-46d6.workers.dev
+          STARFIRE_VAULT_BEARER: ${{ secrets.VAULT_BEARER }}
+        run: |
+          set -uo pipefail
+          set +e
+          scripts/with-vault-env.sh \
+            OJ_WORKER_SEND_TOKEN OPSJUICE_STRIPE_LIVE_CREDENTIALS_SECRET_KEY CAL_API_API_KEY \
+            RETELL_API_KEY_API_KEY CLOUDFLARE_ANALYTICS_READ_TOKEN -- \
+            python3 scripts/oj-source-daily-check.py --log ventures/opsjuice/analytics/source-check.jsonl \
+            | tee "$RUNNER_TEMP/check.txt"
+          rc=${PIPESTATUS[0]}
+          { echo "### OpsJuice source check"; echo '```'; grep '^source=' "$RUNNER_TEMP/check.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+      - name: Log the numbers in starfire-core
+        if: always()
+        working-directory: core
+        run: |
+          git config user.name "starfire-oj-source-check"
+          git config user.email "info@bettersocieties.world"
+          git add ventures/opsjuice/analytics/source-check.jsonl || true
+          if git diff --cached --quiet; then echo "nothing to log"; exit 0; fi
+          git commit -m "oj source check: daily numbers from run ${{ github.run_id }}"
+          rc=0; bash scripts/push-to-main.sh || rc=$?
+          [ "$rc" -eq 0 ] || echo "could not push the log line (push-to-main.sh exit $rc); the run summary still holds it" >&2
+          exit 0
+
+      - name: Tell Slack a source stopped reporting
+        if: failure()
+        run: |
+          lines=$(grep -E 'status=(unreadable|silent)' "$RUNNER_TEMP/check.txt" 2>/dev/null | cut -c1-200 | head -10)
+          [ -n "$lines" ] || lines="the check failed before it printed a result; see the run"
+          text=$(printf 'core-oj-source-check-daily is RED.\n%s\n%s/%s/actions/runs/%s' \
+            "$lines" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+          jq -n --arg text "$text" '{channel: "C0BLV397CH4", text: $text, repeat_ok: true}' |
+            curl -fsS --max-time 45 -X POST -H 'Content-Type: application/json; charset=utf-8' \
+              --data @- https://n8n.opsjuice.com/webhook/starfire-alert-relay
