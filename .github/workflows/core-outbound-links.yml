@@ -108,8 +108,8 @@ jobs:
           content-filepath: ./core/lychee/report.md
           labels: dead-links, automated issue
           issue-number: ${{ steps.find.outputs.number }}
-      - name: Alert Slack on failure
-        if: ${{ always() && steps.combine.outcome == 'success' }}
+      - name: Alert Slack on failure (retired 2026-12-09, the issue above is the record)
+        if: ${{ false }}
         working-directory: core
         env:
           STARFIRE_VAULT_URL: https://starfire-vault.dark-wildflower-46d6.workers.dev

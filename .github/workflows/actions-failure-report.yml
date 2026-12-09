@@ -1,4 +1,5 @@
-# Report in Slack, once a day, which scheduled jobs failed.
+# Slack is retired (Adrien, 2026-12-09 17:05 Bangkok). This still runs once a day but only prints which scheduled jobs failed
+# into the job log and step summary; it posts nothing. See orchestration/SLACK-AUDIT-2026-12-09.md in starfire-core.
 #
 # It exists to let GitHub's own run-failure email be switched off. That email
 # sent 276 messages in 21 days to an inbox nobody reads, one per failed run, so
@@ -69,10 +70,10 @@ jobs:
             ops/scheduled-jobs-registry.json
           sparse-checkout-cone-mode: false
 
-      - name: Post the digest to Slack
+      - name: Print the digest in the job log (Slack is retired, 2026-12-09)
         env:
           # The built-in token cannot read the other repo. GH_PAT can, and the
           # script names any repo it was refused rather than quietly reporting
           # half the failures as though they were all of them.
           GH_TOKEN: ${{ secrets.GH_PAT }}
-        run: python3 scripts/report-actions-failures-to-slack.py --hours 24
+        run: python3 scripts/report-actions-failures-to-slack.py --hours 24 --dry-run | tee -a "$GITHUB_STEP_SUMMARY"

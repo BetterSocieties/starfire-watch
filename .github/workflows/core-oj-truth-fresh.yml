@@ -47,8 +47,8 @@ jobs:
           head -c 300 "$RUNNER_TEMP/fresh.txt"; echo
           exit $rc
 
-      - name: Tell Slack the truth layer is stale
-        if: failure()
+      - name: Tell Slack the truth layer is stale (retired 2026-12-09, a red run of this workflow is the record)
+        if: ${{ false }}
         run: |
           text=$(printf 'OpsJuice truth layer is stale or unreadable: %s\n%s/%s/actions/workflows/core-oj-truth-fresh.yml' \
             "$(head -c 300 "$RUNNER_TEMP/fresh.txt" 2>/dev/null)" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY")
