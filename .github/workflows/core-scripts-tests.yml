@@ -43,6 +43,9 @@ jobs:
           prs=$(gh pr list -R "$REPO" --state open --limit 30 --json number,headRefOid,files \
             --jq '.[] | select([.files[].path | select(startswith("scripts/") or startswith("tests/") or startswith("brain/"))] | length > 0) | "\(.number) \(.headRefOid)"')
           done_count=0
+          fetch_failed=0
+          AUTH_B64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH_B64"
           while read -r num sha; do
             [ -n "${num:-}" ] || continue
             [ -z "$WANT_PR" ] || [ "$WANT_PR" = "$num" ] || continue
@@ -52,7 +55,11 @@ jobs:
             done_count=$((done_count + 1))
             dir="$RUNNER_TEMP/core-$num"
             git init -q "$dir"
-            git -C "$dir" -c "http.extraheader=AUTHORIZATION: bearer $GH_TOKEN" fetch -q --depth 50 "https://github.com/$REPO" "$sha" || { echo "fetch of $sha failed"; continue; }
+            # git over HTTPS takes Basic auth with x-access-token (as actions/checkout does); a bearer header made every fetch
+            # fall back to a username prompt, so no PR got a status from Dec 10 to Dec 11 while the job still read green.
+            if ! GIT_TERMINAL_PROMPT=0 git -C "$dir" -c credential.helper= -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH_B64" fetch -q --depth 50 "https://github.com/$REPO" "$sha"; then
+              echo "::error::fetch of PR $num head $sha failed"; fetch_failed=$((fetch_failed + 1)); continue
+            fi
             git -C "$dir" checkout -q FETCH_HEAD
             gh api "repos/$REPO/statuses/$sha" -f state=pending -f context=scripts-tests -f description="running" >/dev/null
             if (cd "$dir" && timeout 270 env -i PATH="$PATH" HOME="$RUNNER_TEMP" python3 scripts/run-python-suites.py > "$RUNNER_TEMP/out-$num.txt" 2>&1); then
@@ -65,3 +72,5 @@ jobs:
             gh api "repos/$REPO/statuses/$sha" -f state="$state" -f context=scripts-tests -f description="$summary" \
               -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
           done <<< "$prs"
+          # a run that tested nothing because fetches failed must read red, not green
+          [ "$fetch_failed" = 0 ] || { echo "::error::$fetch_failed pull request head(s) could not be fetched"; exit 1; }
