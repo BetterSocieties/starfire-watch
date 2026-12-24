@@ -21,6 +21,7 @@ env:
   CORE_COMMIT: ""  # PR 8019's merge commit on starfire-core main; filled in after that merge
   WORKER_BLOB: d4932162aea9f7fd4bcbb01a9c9a5228ab1fb1bf
   MSA_TEXT_BLOB: 75084d0359cf555b94332eafd8105f1aa59214ab
+  WRANGLER_TOML_BLOB: 59b8818f2197d4d03ad9e10b3c913ecbf381320b
   WORKER_DIR: cf-workers/opsjuice-ops-msa-generator
   READ_UUID: 00000000-0000-4000-8000-000000000000
 
@@ -48,21 +49,24 @@ jobs:
           ref: ${{ env.CORE_COMMIT }}
           path: core
           fetch-depth: 1
-      - name: token reads the Worker
-        id: token
-        run: |
-          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
-            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
-            exec python3 scripts/oj-agreement-worker-settings.py check
-          '
       - name: code is the passed hold
         id: pins
         run: |
           [ "$(git -C core rev-parse HEAD)" = "$CORE_COMMIT" ] || { echo "::error::checked out commit differs from the pin"; exit 1; }
           [ "$(git -C core rev-parse HEAD:$WORKER_DIR/worker.js)" = "$WORKER_BLOB" ] || { echo "::error::worker.js differs from the passed hash"; exit 1; }
           [ "$(git -C core rev-parse HEAD:$WORKER_DIR/msa-text.js)" = "$MSA_TEXT_BLOB" ] || { echo "::error::msa-text.js differs from the passed hash"; exit 1; }
-          echo "commit and both files match the pins"
-      - uses: actions/setup-node@v4
+          [ "$(git -C core rev-parse HEAD:$WORKER_DIR/wrangler.toml)" = "$WRANGLER_TOML_BLOB" ] || { echo "::error::wrangler.toml differs from the passed hash"; exit 1; }
+          echo "commit and all three files match the pins"
+      - name: token reads the Worker
+        id: token
+        run: |
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            exec python3 scripts/oj-agreement-worker-settings.py check "$RUNNER_TEMP/reach.json"
+          '
+      - name: node
+        id: node
+        uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: hold test
@@ -110,7 +114,7 @@ jobs:
           for name, url in (("workers_dev", "https://opsjuice-ops-msa-generator.dark-wildflower-46d6.workers.dev/api/generate-msa"),
                             ("opsjuice_com", "https://opsjuice.com/api/generate-msa")):
               try:
-                  with urllib.request.urlopen(f"{url}?client_id={u}", timeout=20) as r:
+                  with urllib.request.urlopen(urllib.request.Request(f"{url}?client_id={u}", headers={"User-Agent": "starfire-watch-readback"}), timeout=20) as r:
                       code, body = r.status, r.read(2048)
               except urllib.error.HTTPError as e:
                   code, body = e.code, e.read(2048)
@@ -128,7 +132,7 @@ jobs:
           sys.exit(0 if ok else 1)
           PY
       - name: checkout starfire-core main for the report
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         uses: actions/checkout@v4
         with:
           repository: BetterSocieties/starfire-core
@@ -141,7 +145,7 @@ jobs:
             scripts/push-to-main.sh
           sparse-checkout-cone-mode: false
       - name: report
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         env:
           OUTCOMES: ${{ toJSON(steps) }}
         run: |
@@ -149,7 +153,7 @@ jobs:
           import json, os, pathlib, time
           tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
           steps = json.loads(os.environ["OUTCOMES"])
-          order = ["pin_set", "checkout", "token", "pins", "test", "before", "deploy", "after", "readback"]
+          order = ["pin_set", "checkout", "pins", "token", "node", "test", "before", "deploy", "after", "readback"]
           failed = next((s for s in order if steps.get(s, {}).get("outcome") != "success"), None)
           def load(n):
               p = tmp / n
@@ -162,6 +166,7 @@ jobs:
               "previous_version_id": (before or {}).get("active_version_id"),
               "version_id": (after or {}).get("active_version_id"),
               "readback": load("readback.json"),
+              "key_reach": load("reach.json"),
               "result": "done" if failed is None else "failed",
               "failed_step": failed,
               "run_id": os.environ["GITHUB_RUN_ID"],

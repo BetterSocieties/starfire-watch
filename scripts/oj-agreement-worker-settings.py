@@ -4,7 +4,8 @@
 Names only, never values: the settings endpoint returns plain-text binding values, and this
 script drops them before anything is written or printed. It never prints the token.
 
-  check                    the token can read this Worker's settings (exit 0) or not (exit 1)
+  check [REACH.json]       the token can read this Worker's settings (exit 0) or not (exit 1); also
+                           records, as counts only, whether it lists or reads any other Worker
   snapshot OUT.json        binding names and types, secret names, workers.dev on or off, custom
                            domain names and the active version id; prints only counts and a hash of the names
   same BEFORE.json AFTER.json   exit 0 when names, types, secrets, workers.dev and domains match
@@ -59,15 +60,40 @@ def snapshot(opener=None):
     }
 
 
+def reach_of_key(opener=None):
+    """Counts only: how many Workers the key lists, and whether it reads one that isn't ours.
+    Reads can't prove what the key may change; a key that reads only this Worker is the best sign
+    a read can give. No name and no value is kept."""
+    opener = opener or OPENER
+    try:
+        listed = get("/scripts", opener, ROOT) or []
+    except SystemExit:
+        listed = None
+    names = [str(x.get("id")) for x in listed or [] if x.get("id") != SCRIPT]
+    reads_other = None
+    if names:
+        try:
+            get(f"/scripts/{names[0]}/settings", opener, ROOT)
+            reads_other = True
+        except SystemExit:
+            reads_other = False
+    return {"listed": None if listed is None else len(listed), "reads_other": reads_other}
+
+
 def names_hash(s):
     key = json.dumps([s["bindings"], s["secrets"], s["workers_dev"], s["domains"]], sort_keys=True)
     return hashlib.sha256(key.encode()).hexdigest()[:12]
 
 
 def main(argv):
-    if len(argv) >= 1 and argv[0] == "check":
+    if len(argv) in (1, 2) and argv[0] == "check":
         get("/settings")
         print("token reads the Worker: yes")
+        reach = reach_of_key()
+        print(f"listed Workers={reach['listed']} reads another Worker={reach['reads_other']}")
+        if len(argv) == 2:
+            with open(argv[1], "w") as f:
+                json.dump(reach, f, sort_keys=True)
         return 0
     if len(argv) == 2 and argv[0] == "snapshot":
         s = snapshot()
