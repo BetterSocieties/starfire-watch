@@ -79,3 +79,10 @@ hmPe3xreM9DrSWNA  OJ No-Booking Nudge. Held 2026-12-23 by the owner's order: the
 J3IloUaJgbH6wodE  OpsJuice Reply Poller. Held 2026-12-23, same order, same reason and same release as the OJ No-Booking Nudge line.
 GqGjwgxsgket8IHy  OJ-Ops-Client-Health-Score. Held 2026-12-24 by the OpsJuice manager on the judge's ruling: its live copy still has a drafting step that has to go. It comes off this list only when the fixed copy is loaded on the pod and has passed the OpsJuice judge.
 ltdVduSwMS5ECS1B  OJ-Ops-Monthly-Performance. Held 2026-12-24, same ruling, same reason and same release as the line above.
+0Xo9Qcg5KiNAYLHr  AW-Sales-Affiliate-Onboard. Held 2026-12-23 by the owner's order. Comes off only on the owner's own word.
+3prPMfNP0O6m4qPC  AW-Mastermind-Application-Triage. Held 2026-12-23 by the owner's order. Comes off only on the owner's own word.
+F1vWG8CLMNlxznek  AW-Sponsor-Discovery-Booking-Webhook. Held 2026-12-23 by the owner's order. Comes off only on the owner's own word.
+H1A5XUfq7ayyZwpP  after-work-cs-VIP-tier-automation-orchestrator. Held 2026-12-23 by the owner's order. Comes off only on the owner's own word.
+RJDXVSNS6QPqtbbc  AW-Lapsed-Attendee-Reactivation. Held 2026-12-23 by the owner's order. Comes off only on the owner's own word.
+xHJNdDa92ZAiz6lI  AW-Sponsor-Cold-Outreach. Held 2026-12-23 by the owner's order. Comes off only on the owner's own word.
+lZTLyDjZREsV54Fz  AW-Press-Outreach. Held 2026-12-23 by the owner's order. Comes off only on the owner's own word.
