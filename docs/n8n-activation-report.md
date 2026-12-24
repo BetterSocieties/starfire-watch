@@ -12,7 +12,12 @@ manual runs retain the production activation job. This keeps a source merge
 from activating workflows as a side effect.
 
 The script exits nonzero if listing, activation, or the never-activate guard
-fails. A guard correction counts only after a successful PUT and a read-back
+fails. The guard first switches off any listed workflow that is on, with its own
+`/deactivate` call and a read-back, and only then disables its automatic triggers.
+Switching off removes the workflow's webhook and stops its schedule or polling, so
+nothing new starts. The private report names each workflow the run switched on
+(`activated_detail`) or off (`deactivated_detail`). A failed switch-off is recorded
+in the guard's errors as `deactivate` or `deactivate-verify`. A guard correction counts only after a successful PUT and a read-back
 that confirms automatic triggers are disabled. The report still records
 partial counts and failure status. Publishing checks that both files have the
 current Actions run ID, run attempt, and matching timestamps/status. It pushes private detail

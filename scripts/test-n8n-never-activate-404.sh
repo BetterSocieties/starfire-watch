@@ -39,7 +39,7 @@ run 401 1 'NEVER-ACTIVATE GUARD: checked=1 corrected=0 failed=1 absent=0'
 run 403 1 'NEVER-ACTIVATE GUARD: checked=1 corrected=0 failed=1 absent=0'
 
 # Regression: qvpWsiLdpnb55vtt (OJ ReplyJudge, held 2026-10-15) must be skipped when inactive and
-# have its automatic triggers forced disabled when active. The guard must never activate it.
+# be switched off and have its automatic triggers forced disabled when active. The guard must never activate it.
 t2="$(mktemp -d "${TMPDIR:-/tmp}/n8n-qvp-test.XXXXXXXX")"
 trap 'rm -rf -- "$t" "$t2"' EXIT
 mkdir -p "$t2/bin" "$t2/project/scripts" "$t2/project/config" "$t2/project/data" "$t2/project/core/STATE"
@@ -54,6 +54,7 @@ echo "$method $url" >> "$QVP_CALLS"
 case "$method $url" in
   "GET "*/workflows/qvpWsiLdpnb55vtt) cat "$QVP_STATE" > "$out"; printf 200 ;;
   "PUT "*/workflows/qvpWsiLdpnb55vtt) python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["id"]="qvpWsiLdpnb55vtt"; json.dump(d,open(sys.argv[2],"w"))' "${body#@}" "$QVP_STATE"; cat "$QVP_STATE" > "$out"; printf 200 ;;
+  "POST "*/workflows/qvpWsiLdpnb55vtt/deactivate) sed -i 's/"active": *true/"active":false/' "$QVP_STATE"; cat "$QVP_STATE" > "$out"; printf 200 ;;
   *"/activate"*) echo "ACTIVATED $url" >> "$QVP_CALLS"; printf '{}' > "$out"; printf 200 ;;
   "GET "*/workflows*) printf '{"data":[{"id":"qvpWsiLdpnb55vtt","name":"PROD-OJ-ReplyJudge-WriteVerdict-v1.1","active":%s}],"nextCursor":null}' "$QVP_ACTIVE" > "$out"; printf 200 ;;
   *) printf '{}' > "$out"; printf 599 ;;
@@ -77,6 +78,13 @@ echo "PASS qvpWsiLdpnb55vtt: guard checks it, forces triggers disabled, never ac
 ACTIVE="${INACTIVE/\"active\":false/\"active\":true}"
 qvp_run "$ACTIVE" true
 grep -qF 'NEVER-ACTIVATE GUARD: checked=1 corrected=1 failed=0 absent=0' "$t2/log" || { echo "FAIL qvp active: guard did not correct it"; cat "$t2/log"; exit 1; }
+grep -q '^POST .*qvpWsiLdpnb55vtt/deactivate$' "$t2/calls" || { echo "FAIL qvp active: never switched off"; cat "$t2/calls"; exit 1; }
 grep -qF 'never_activate_policy=1' "$t2/log" || { echo "FAIL qvp active: not skipped by policy"; cat "$t2/log"; exit 1; }
 python3 -c 'import json,sys; n=json.load(open(sys.argv[1]))["nodes"]; assert all(x["disabled"] is True for x in n), n' "$t2/state.json" || { echo "FAIL qvp active: triggers not disabled"; exit 1; }
-echo "PASS qvpWsiLdpnb55vtt active=true: no activate call, triggers forced disabled"
+echo "PASS qvpWsiLdpnb55vtt active=true: no activate call, switched off, triggers forced disabled"
+
+# The five OpsJuice workflows held on 2026-12-23 and 2026-12-24 stay on the list until their fixed text is judged.
+for held in hmPe3xreM9DrSWNA 3pcsKsjQIGSwlpJo J3IloUaJgbH6wodE GqGjwgxsgket8IHy ltdVduSwMS5ECS1B; do
+  grep -qE "^$held  " "$repo/config/never-activate.txt" || { echo "FAIL $held missing from config/never-activate.txt"; exit 1; }
+done
+echo "PASS the five held OpsJuice workflows are listed"

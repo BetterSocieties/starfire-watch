@@ -82,7 +82,14 @@ case "$url:$method" in
       body='{"id":"held123","name":"SENTINEL_HELD_NAME","nodes":[{"id":"trigger123","name":"SENTINEL_NODE_NAME","type":"n8n-nodes-base.webhook","disabled":false}],"connections":{},"settings":{},"staticData":{}}'
       if [ "$CASE_NAME" = guard_missing_identity ]; then body='{"id":"held123","name":"SENTINEL_HELD_NAME","nodes":[{"name":"SENTINEL_NODE_NAME","type":"n8n-nodes-base.webhook","disabled":false}],"connections":{},"settings":{},"staticData":{}}'; fi
       if [ "$CASE_NAME" = guard_no_drift ]; then body='{"id":"held123","name":"SENTINEL_HELD_NAME","nodes":[{"id":"trigger123","name":"SENTINEL_NODE_NAME","type":"n8n-nodes-base.webhook","disabled":true}],"connections":{},"settings":{},"staticData":{}}'; fi
+      if [[ "$CASE_NAME" == switch_off* ]]; then
+        on=true
+        if [ "$CASE_NAME" = switch_off ] && grep -qF '/workflows/held123/deactivate' "$STUB_LOG"; then on=false; fi
+        body="${body/\{/{\"active\":$on,}"
+      fi
     fi ;;
+  */workflows/held123/deactivate:POST)
+    if [ "$CASE_NAME" = switch_off_fail ]; then code=403; body='{"message":"SENTINEL_RAW_ERROR"}'; fi ;;
   */workflows/held123:PUT)
     if [ "$CASE_NAME" = guard_put_fail ]; then code=500; body='{"message":"SENTINEL_RAW_ERROR"}'; fi ;;
   *) code=599; body='{"message":"unexpected stub request"}' ;;
@@ -125,6 +132,12 @@ PY
   if [ "$scenario" = guard_missing_identity ] || [ "$scenario" = guard_no_drift ]; then
     ! grep -qE 'PUT .*/workflows/held123' "$test_root/stub-calls" || { echo "$scenario issued an unjustified guard PUT"; exit 1; }
   fi
+  if [[ "$scenario" == switch_off* ]]; then
+    # The switch-off goes out once, and before the node edit.
+    [ "$(grep -E '/held123(/deactivate)?$' "$test_root/stub-calls" | grep -oE '^(POST|PUT)' | tr '\n' ' ')" = 'POST PUT ' ] || { echo "$scenario wrong switch-off order"; cat "$test_root/stub-calls"; exit 1; }
+  else
+    ! grep -qF '/deactivate' "$test_root/stub-calls" || { echo "$scenario switched off a workflow that was not listed and on"; exit 1; }
+  fi
   python3 - "$test_root/project" "$scenario" "$test_root/log" <<'PY'
 import json, os, pathlib, sys
 root, scenario, log = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
@@ -135,6 +148,10 @@ assert public['run_attempt'] == private['run_attempt'] == '1'
 assert public['status'] == private['status']
 assert private['never_activate_guard']['checked'] == 1
 assert 'failures' in private and 'skipped_detail' in private
+assert 'activated_detail' not in public and 'deactivated_detail' not in public
+assert len(private['activated_detail']) == public['newly_activated']
+held = [{'id': 'held123', 'name': 'SENTINEL_HELD_NAME'}]
+assert private['deactivated_detail'] == (held if scenario == 'switch_off' else [])
 for token in ('SENTINEL_', 'held123', 'archived123', 'good123', 'bad123', os.environ['SKIP_ID'], 'invalid.example'):
     assert token not in json.dumps(public) + log.read_text(), token
 assert 'SENTINEL_FAKE_SECRET' not in json.dumps(private)
@@ -144,6 +161,13 @@ if scenario == 'success':
     assert (public['total'], public['newly_activated'], public['already_active'], public['skipped'], public['never_activate_policy'], public['archived']) == (5, 1, 1, 1, 1, 1)
     assert {x['reason'] for x in private['skipped_detail']} == {'policy: never-activate', 'archived', 'compatibility exclusion'}
     assert public['never_activate_guard']['corrected'] == 1
+    assert [x['id'] for x in private['activated_detail']] == ['good123'] and private['activated_detail'][0]['name']
+elif scenario == 'switch_off':
+    assert public['status'] == 'success' and public['never_activate_guard']['corrected'] == 1
+elif scenario in ('switch_off_fail', 'switch_off_unverified'):
+    assert public['status'] == 'failure' and public['never_activate_guard']['failed'] == 1
+    stage, code = ('deactivate', '403') if scenario == 'switch_off_fail' else ('deactivate-verify', 'still_on')
+    assert private['never_activate_guard']['errors'] == [{'id': 'held123', 'stage': stage, 'http_code': code}]
 elif scenario == 'mixed':
     assert public['status'] == 'failure' and public['failed'] == 1
     assert private['failures'][0]['id'] == 'bad123'
@@ -185,6 +209,9 @@ run_case guard_duplicate_node 1
 run_case guard_missing_identity 1
 run_case guard_string_disabled 1
 run_case guard_no_drift 0
+run_case switch_off 0
+run_case switch_off_fail 1
+run_case switch_off_unverified 1
 
 # Extract and execute the publish step from the actual workflow, with local git only.
 python3 - "$repo/.github/workflows/n8n-activate.yml" "$test_root/publish.sh" <<'PY'
@@ -408,4 +435,4 @@ rc=0
 ) > "$test_root/log" 2>&1 || rc=$?
 [ "$rc" -eq 0 ] || { echo 'mutation did not restore false success'; exit 1; }
 [ ! -e "$NO_RG_MARKER" ] || { echo 'test invoked unavailable rg'; exit 1; }
-echo 'PASS: 14 offline entrypoint scenarios, private/public publish, private push failure, stale/missing/prior-attempt publication, write failures, false-success mutation, no-rg fixture'
+echo 'PASS: 17 offline entrypoint scenarios, private/public publish, private push failure, stale/missing/prior-attempt publication, write failures, false-success mutation, no-rg fixture'

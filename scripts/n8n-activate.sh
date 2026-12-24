@@ -18,7 +18,10 @@ failures="$tmp/failures.jsonl"
 skipped_detail="$tmp/skipped.jsonl"
 corrections="$tmp/corrections.jsonl"
 guard_errors="$tmp/guard-errors.jsonl"
+activated_detail="$tmp/activated.jsonl"
+deactivated_detail="$tmp/deactivated.jsonl"
 : > "$ids"; : > "$failures"; : > "$skipped_detail"; : > "$corrections"; : > "$guard_errors"
+: > "$activated_detail"; : > "$deactivated_detail"
 mkdir -p "$(dirname "$PUBLIC_REPORT")" "$(dirname "$PRIVATE_REPORT")"
 # Remove only these run outputs so an early failure cannot publish old evidence.
 rm -f -- "$PUBLIC_REPORT" "$PRIVATE_REPORT"
@@ -93,6 +96,28 @@ digest = hashlib.sha256(pathlib.Path(body_path).read_bytes()).hexdigest()
 with open(path, 'a') as out:
     out.write(json.dumps({'id': ident, 'name': name, 'http_code': code,
                           'bucket': bucket, 'response_sha256': digest}) + '\n')
+PY
+}
+
+# Names go to the private report only. The public summary and the log stay counts.
+record_switch() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import json, sys
+with open(sys.argv[1], 'a') as out:
+    out.write(json.dumps({'id': sys.argv[2], 'name': sys.argv[3]}) + '\n')
+PY
+}
+
+# Prints "on", "off" or "unknown" for the workflow id in a GET response.
+switch_state() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+    active = data.get('active') if data.get('id') == sys.argv[2] else None
+except (ValueError, AttributeError):
+    active = None
+print('on' if active is True else 'off' if active is False else 'unknown')
 PY
 }
 
@@ -186,7 +211,7 @@ PY
       continue
     fi
     code=$(request "$tmp/activate.json" -X POST "$API/workflows/$id/activate")
-    if [ "$code" = 200 ]; then ok=$((ok+1)); continue; fi
+    if [ "$code" = 200 ]; then ok=$((ok+1)); record_switch "$activated_detail" "$id" "$name"; continue; fi
     fail=$((fail+1))
     # The HTTP code and digest allow private correlation without retaining raw bodies.
     lc=$(tr '[:upper:]' '[:lower:]' < "$tmp/activate.json" 2>/dev/null || true)
@@ -203,7 +228,9 @@ PY
   done < "$ids"
 fi
 
-# Policy guard keeps all listed automatic trigger nodes disabled. A correction is
+# Policy guard switches a listed workflow off if it is on, then keeps all its automatic
+# trigger nodes disabled. The switch-off comes first and is its own call: on n8n 2.x a node
+# edit alone may leave the published version running. A correction is
 # counted only after a successful PUT, and no response body reaches public logs.
 for id in "${NEVER_IDS[@]}"; do
   [ -z "$id" ] && continue
@@ -213,6 +240,23 @@ for id in "${NEVER_IDS[@]}"; do
   if [ "$code" = 404 ]; then guard_absent=$((guard_absent+1)); continue; fi
   if [ "$code" != 200 ]; then
     guard_failed=$((guard_failed+1)); record_guard_error "$id" get "$code"; continue
+  fi
+  if [ "$(switch_state "$tmp/guard-get.json" "$id")" = on ]; then
+    code=$(request "$tmp/deactivate.json" -X POST "$API/workflows/$id/deactivate")
+    if [ "$code" != 200 ]; then
+      guard_failed=$((guard_failed+1)); record_guard_error "$id" deactivate "$code"
+    else
+      # Read it back, and edit the nodes below from this fresh copy.
+      code=$(request "$tmp/guard-get.json" "$API/workflows/$id")
+      if [ "$code" != 200 ]; then
+        guard_failed=$((guard_failed+1)); record_guard_error "$id" deactivate-verify "$code"; continue
+      fi
+      if [ "$(switch_state "$tmp/guard-get.json" "$id")" = off ]; then
+        record_switch "$deactivated_detail" "$id" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("name") or "")' "$tmp/guard-get.json")"
+      else
+        guard_failed=$((guard_failed+1)); record_guard_error "$id" deactivate-verify still_on
+      fi
+    fi
   fi
   if ! python3 - "$tmp/guard-get.json" "$tmp/guard-put.json" "$tmp/guard-info.json" "$id" <<'PY'
 import json, pathlib, sys
@@ -315,13 +359,14 @@ done
 
 status=success
 if [ "$list_failed" -ne 0 ] || [ "$fail" -ne 0 ] || [ "$guard_failed" -ne 0 ]; then status=failure; fi
-python3 - "$PRIVATE_REPORT" "$PUBLIC_REPORT" "$failures" "$skipped_detail" "$corrections" "$guard_errors" "$RUN_ID" "$RUN_ATTEMPT" "$status" "$total" "$ok" "$already" "$fail" "$skipped" "$never" "$archived" "$cred_fail" "$webhook_fail" "$notrigger_fail" "$other_fail" "$guard_checked" "$guard_corrected" "$guard_failed" "$list_failed" "$list_failure_reason" "$guard_absent" 2>/dev/null <<'PY'
+python3 - "$PRIVATE_REPORT" "$PUBLIC_REPORT" "$failures" "$skipped_detail" "$corrections" "$guard_errors" "$RUN_ID" "$RUN_ATTEMPT" "$status" "$total" "$ok" "$already" "$fail" "$skipped" "$never" "$archived" "$cred_fail" "$webhook_fail" "$notrigger_fail" "$other_fail" "$guard_checked" "$guard_corrected" "$guard_failed" "$list_failed" "$list_failure_reason" "$guard_absent" "$activated_detail" "$deactivated_detail" 2>/dev/null <<'PY'
 import json, pathlib, sys
 from datetime import datetime, timezone
 
 (private_path, public_path, failures_path, skipped_path, corrections_path, guard_errors_path, run_id, run_attempt,
  status, total, activated, already, failed, skipped, never, archived, cred, webhook,
- no_trigger, other, checked, corrected, guard_failed, list_failed, list_reason, absent) = sys.argv[1:]
+ no_trigger, other, checked, corrected, guard_failed, list_failed, list_reason, absent,
+ activated_path, deactivated_path) = sys.argv[1:]
 def rows(path):
     return [json.loads(line) for line in pathlib.Path(path).read_text().splitlines() if line]
 summary = {
@@ -343,6 +388,7 @@ summary = {
                              'failed': int(guard_failed), 'absent': int(absent)},
 }
 private = dict(summary, failures=rows(failures_path), skipped_detail=rows(skipped_path),
+               activated_detail=rows(activated_path), deactivated_detail=rows(deactivated_path),
                never_activate_guard=dict(summary['never_activate_guard'], corrections=rows(corrections_path),
                                          errors=rows(guard_errors_path)),
                list_failure_reason=list_reason if list_failed != '0' else None)
