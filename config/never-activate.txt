@@ -99,3 +99,4 @@ kT7I5CRyDiKrEdcC  OJ-Referral-Ask. Held 2026-12-25 by the OpsJuice manager: it a
 EBhs8BoNqnDcg2RL  OJ-Retainer-Referral-Ask. Held 2026-12-25 by the OpsJuice manager: it asks people outside for something, and the owner gave no go. It comes off this list only when the owner's go on its exact text is on main in starfire-core.
 NNII26aNFmuN1xf4  OJ-Testimonial-Asks. Held 2026-12-25 by the OpsJuice manager: it asks people outside for something, and the owner gave no go. It comes off this list only when the owner's go on its exact text is on main in starfire-core.
 x2uveADM2IjM4sDQ  OJ-Client-NPS. Held 2026-12-25 by the OpsJuice manager: it asks people outside for something, and the owner gave no go. It comes off this list only when the owner's go on its exact text is on main in starfire-core.
+F2eI4GAbuLWhCvbx  OJ-Eval-Monitor. Off by the owner's order until its privacy check is done.
