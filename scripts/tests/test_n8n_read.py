@@ -26,6 +26,16 @@ WF = {
     "hmPe3xreM9DrSWNA": {"name": "Nudge", "active": True, "nodes": [node("Letter", "code", jsCode="refund"),
                          node("Send it (send)", "httpRequest", method="POST", url="https://opsjuice.com/api/send"),
                          node("Ask the allowance", "httpRequest", method="GET", url="https://opsjuice.com/api/mail/emails?limit=100")]},
+    # The saved copy already points at the new address, the version that runs still writes to the old one.
+    "tab1": {"name": "Monthly", "active": True, "nodes": [node("Save", "httpRequest", url="https://new.example/rest/v1/monthly_reports")],
+             "activeVersion": {"nodes": [node("Save", "httpRequest", url="https://old.example/rest/v1/monthly_reports?on_conflict=id&key=SENTINEL_FILTER"),
+                                         node("Ask", "postgres", query="select 1 from client_health")]}},
+    "tab2": {"name": "Off one", "active": False, "nodes": [node("Save", "httpRequest", url="https://old.example/rest/v1/client_health")]},
+    "box1": {"name": "Sync", "active": True, "nodes": [
+        dict(node("Check", "emailReadImap", mailbox="INBOX", options={"customEmailConfig": "SENTINEL_FILTER"}), credentials={"imap": {"id": "SENTINEL_ID", "name": "Our inbox"}}),
+        dict(node("Look", "gmail", operation="getAll", filters={"labelIds": ["SENT"], "q": "SENTINEL_FILTER"}), credentials={"gmailOAuth2": {"name": "Our Gmail"}}),
+        node("Send", "gmail", sendTo="dana@example.com"), node("Old", "emailReadImap", off=True, mailbox="Spam"),
+        node("Letter", "code", jsCode="const m = {from: 'Our Name <Info@OpsJuice.com>', to: 'x'}; const y = {from: 'dana@example.com'};")]},
     "hook1": {"name": "Hook", "active": True, "nodes": [node("In", "webhook", path="oj-scorecard-nurture")]},
 }
 
@@ -128,6 +138,19 @@ class Read(unittest.TestCase):
     def test_the_webhook_paths(self):
         a, b = self.r["OJ-PR7666-POD-READBACK"]["webhooks"]
         self.assertEqual((a["held_by"], b["held_by"][0]["id"], b["held_by"][0]["on"]), ("no workflow", "hook1", True))
+
+    def test_where_the_rows_of_the_two_tables_go(self):
+        got = {x["id"]: (x["on"], [(s["step"], s["table"], s["host"]) for s in x["found"]]) for x in
+               self.r["OJ-EMPTY-COLUMNS-READ-WHERE-THE-ROWS-GO"]["workflows_that_name_the_tables"]}
+        self.assertEqual(got, {"tab1": (True, [("Save", "monthly_reports", "old.example"), ("Ask", "client_health", None)]),
+                               "tab2": (False, [("Save", "client_health", "old.example")])})
+
+    def test_the_mailbox_is_named_and_nothing_else_of_it(self):
+        m = self.r["OJ-SENDING-MAILBOX"]
+        self.assertEqual([(x["id"], x["found"]) for x in m["workflows_on_that_read_mail"]], [("box1", [
+            {"step": "Check", "login_name": ["Our inbox"], "folder": "INBOX", "labels": None},
+            {"step": "Look", "login_name": ["Our Gmail"], "folder": None, "labels": ["SENT"]}])])
+        self.assertEqual([(x["id"], x["found"]) for x in m["workflows_on_with_our_address_in_from"]], [("box1", ["info@opsjuice.com"])])
 
     def test_every_listed_workflow_is_named_on_or_off(self):
         got = {x["id"]: (x["found"], x.get("on"), x["lists"]) for x in self.r["WORKFLOWS-THAT-HAVE-TO-STAY-OFF"]}

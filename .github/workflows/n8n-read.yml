@@ -1,11 +1,12 @@
-# Look-only read of the n8n pod. It answers a fixed list of open questions from starfire-core and switches nothing.
+# Look-only read of the n8n pod, and of the layout of two database tables.
+# It answers a fixed list of open questions from starfire-core and switches nothing.
 # It runs once when it lands on main, and by hand after that. The answers go to the private repository only.
 name: n8n-read
 on:
   workflow_dispatch: {}
   push:
     branches: [main]
-    paths: [".github/workflows/n8n-read.yml", "scripts/n8n-read.py"]
+    paths: [".github/workflows/n8n-read.yml", "scripts/n8n-read.py", "scripts/oj-d1-columns.py"]
 concurrency:
   group: n8n-read
   cancel-in-progress: false
@@ -18,7 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: offline tests
-        run: python3 scripts/tests/test_n8n_read.py
+        run: |
+          python3 scripts/tests/test_n8n_read.py
+          python3 scripts/tests/test_oj_d1_columns.py
       - name: checkout starfire-core
         uses: actions/checkout@v4
         with:
@@ -32,6 +35,10 @@ jobs:
             config/deliberately-paused-workflows.txt
             STATE/n8n-read-report.json
             scripts/push-to-main.sh
+            scripts/vault-get.py
+            scripts/n8n_secret_redact.py
+            scripts/retired_credentials.py
+            cf-workers/oj-events/wrangler.toml
           sparse-checkout-cone-mode: false
       - name: read
         env:
@@ -41,6 +48,17 @@ jobs:
         run: |
           export N8N_URL="$(cat core/config/n8n-cloud-url)"
           python3 scripts/n8n-read.py
+      - name: read which columns accept an empty value
+        if: ${{ !cancelled() }}
+        env:
+          STARFIRE_VAULT_URL: https://starfire-vault.dark-wildflower-46d6.workers.dev
+          STARFIRE_VAULT_BEARER: ${{ secrets.VAULT_BEARER }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          N8N_READ_REPORT: core/STATE/n8n-read-report.json
+          D1_CONFIG: core/cf-workers/oj-events/wrangler.toml
+        run: |
+          python3 core/scripts/vault-get.py CLOUDFLARE_CODEMODE_MCP_TOKEN --into CLOUDFLARE_API_TOKEN -- \
+            python3 scripts/oj-d1-columns.py
       - name: publish the private report
         if: ${{ !cancelled() }}
         run: |
