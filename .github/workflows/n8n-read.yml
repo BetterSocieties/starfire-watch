@@ -1,4 +1,4 @@
-# Look-only read of the n8n pod. It answers the four open questions in starfire-core's outbox and switches nothing.
+# Look-only read of the n8n pod. It answers a fixed list of open questions from starfire-core and switches nothing.
 # It runs once when it lands on main, and by hand after that. The answers go to the private repository only.
 name: n8n-read
 on:
@@ -29,6 +29,7 @@ jobs:
           fetch-depth: 0
           sparse-checkout: |
             config/n8n-cloud-url
+            config/deliberately-paused-workflows.txt
             STATE/n8n-read-report.json
             scripts/push-to-main.sh
           sparse-checkout-cone-mode: false
@@ -36,6 +37,7 @@ jobs:
         env:
           N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
           N8N_READ_REPORT: core/STATE/n8n-read-report.json
+          N8N_LISTS: config/never-activate.txt:core/config/deliberately-paused-workflows.txt
         run: |
           export N8N_URL="$(cat core/config/n8n-cloud-url)"
           python3 scripts/n8n-read.py

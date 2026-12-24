@@ -3,7 +3,8 @@
 
 It only ever sends GET. It never prints or stores the key, a response body, a run's data or a customer's words: run history
 is read for its time and result alone. Lines quoted from letter templates have addresses and long codes cut out.
-The private report holds the answers. This repository is public, so the log says only how many reads worked.
+The private report holds the answers. This repository is public, so the log says only how many reads worked, and an error in here
+prints its kind and nothing else.
 
 Every answer is taken from the version that runs. n8n returns the last saved nodes and, beside them, activeVersion, and the
 two can differ.
@@ -21,6 +22,8 @@ CALL_WORDS = ("7lK3CU2UCfbyZwia", "vlzM3gXAGzX7WOS8", "VmSyaWMoQZFGA6N6", "X37H8
               "foNro36IBs0vA2GP", "X690gSSzRGhZEFCO", "0QOKl0gjV19a0AGx", "11veknLqu7aRavvL", "JcTVOoG59Jm8pMfm", "KaLE0fxvgXh1Aid1")
 LETTERS = "J3gQgu1QffAAaLrA"
 QUOTES = ("HI6xasVjwMkURRIa", "jdDvFKVvg0TylIFL")
+MAILERS = ("hmPe3xreM9DrSWNA", "3pcsKsjQIGSwlpJo", "J3IloUaJgbH6wodE")
+MAILERS_SINCE = "2026-12-23T11:53:00Z"   # when the pod's copies came back on, Dec 23, 18:53 Bangkok
 PATHS = ("retell-call-ended", "oj-scorecard-nurture")
 OLD_TERMS = re.compile(r"build fee|setup fee|refund|money[- ]back|guarantee|credited|\$3,000", re.I)
 
@@ -82,6 +85,57 @@ def schedule(w):
             "time_zone": (w.get("settings") or {}).get("timezone") or "the pod's default"}
 
 
+def when(t):
+    try: return datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+    except ValueError: return None
+
+
+def mail_steps(w):
+    """Names of the request steps that hand a letter to the mail service."""
+    v = w.get("activeVersion") if isinstance(w.get("activeVersion"), dict) else {}
+    return sorted({n.get("name") for n in (w.get("nodes") or []) + (v.get("nodes") or [])
+                   if (n.get("type") or "").endswith(".httpRequest") and re.search(r"/api/send\b|api\.resend\.com/emails\b", str((n.get("parameters") or {}).get("url")))
+                   and (n.get("parameters") or {}).get("method") == "POST"})
+
+
+def mail_runs(pod, w, since):
+    """Counts and times only. A run's data is looked at for which mail steps ran and how many letters each handed over, then dropped."""
+    steps, start = mail_steps(w), when(since)
+    out = {"since": since, "mail_steps": steps, "keeps_finished_runs": (w.get("settings") or {}).get("saveDataSuccessExecution") or "the pod's default",
+           "runs": 0, "run_times": [], "runs_that_reached_a_mail_step": [], "runs_without_readable_data": 0, "error": None}
+    cursor, oldest, covered = None, None, False
+    for _ in range(200):
+        page, why = pod.get("/executions", workflowId=w["id"], limit=20, includeData="true", **({"cursor": cursor} if cursor else {}))
+        if why: out["error"] = why; break
+        for e in page.get("data") or []:
+            t = when(e.get("startedAt"))
+            if t is None: continue
+            oldest = e["startedAt"]
+            if t < start: covered = True; break
+            out["runs"] += 1; out["run_times"].append(e["startedAt"])
+            data = e.get("data")
+            ran = ((data.get("resultData") or {}).get("runData") if isinstance(data, dict) else None)
+            if not isinstance(ran, dict): out["runs_without_readable_data"] += 1; continue
+            hit = [{"step": s, "letters": sum(len(o or []) for r in ran[s] for o in ((r.get("data") or {}).get("main") or [])),
+                    "result": ran[s][-1].get("executionStatus") or ("error" if ran[s][-1].get("error") else "success")} for s in steps if ran.get(s)]
+            if hit: out["runs_that_reached_a_mail_step"].append({"started": e["startedAt"], "steps": hit})
+        cursor = page.get("nextCursor")
+        if covered or not cursor: break
+    out["oldest_run_looked_at"] = oldest
+    # Without an older run on record, runs before the oldest one may have been cleared away.
+    out["history_reaches_back_to_the_start"] = covered
+    return out
+
+
+def listed_ids(paths):
+    """{id: [list names]} from the two lists of workflows that have to stay off."""
+    ids = {}
+    for p in paths:
+        for line in Path(p).read_text().splitlines():
+            if line.strip() and not line.lstrip().startswith("#"): ids.setdefault(line.split()[0], []).append(Path(p).stem)
+    return ids
+
+
 def main():
     pod = Pod(os.environ["N8N_URL"], os.environ["N8N_API_KEY"])
     cache = {}
@@ -90,7 +144,16 @@ def main():
         if i not in cache: cache[i] = pod.get(f"/workflows/{i}", excludePinnedData="true")
         return cache[i]
 
-    def basic(i):
+    def safe(answer, *a):
+        """One answer that can't be read never costs the others. The report gets the error's kind and the run fails."""
+        try: return answer(*a)
+        except Exception as e:
+            pod.failed += 1
+            return {"id": a[0] if isinstance(a[0], str) else None, "found": None, "error": type(e).__name__}
+
+    def basic(i): return safe(read_one, i)
+
+    def read_one(i):
         w, why = wf(i)
         if why: return {"id": i, "found": False if why == "http_404" else None, "error": None if why == "http_404" else why}
         runs, rwhy = pod.get("/executions", workflowId=i, limit=1, includeData="false")
@@ -120,6 +183,8 @@ def main():
     four[0].update(holds_automation_build=has(FOUR[0], "automation_build", "Build Upsell Rows"), holds_pay_link=has(FOUR[0], "https://buy."))
     four[1].update(holds_automation_build=has(FOUR[1], "automation_build"), holds_pay_link=has(FOUR[1], "https://buy."))
     letters = wf(LETTERS)[0]
+    stay_off = [dict(basic(i), lists=names) for i, names in sorted(listed_ids(os.environ["N8N_LISTS"].split(":")).items())]
+    mailers = [dict(basic(i), **(safe(lambda k: mail_runs(pod, wf(k)[0], MAILERS_SINCE), i) if wf(i)[0] else {})) for i in MAILERS]
     by_path = []
     for p in PATHS:
         # Saved nodes for one that's off, the running ones for one that's on.
@@ -130,6 +195,8 @@ def main():
     report = {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "run_id": os.environ.get("GITHUB_RUN_ID", "local"),
         "read_only": True, "list_error": list_error, "workflows_listed": len(listed), "workflows_on": len(on),
+        "WORKFLOWS-THAT-HAVE-TO-STAY-OFF": stay_off,
+        "MAIL-SINCE-THE-DEC-23-ORDER": mailers,
         "OJ-N8N-FOUR-WORKFLOWS-READ": {"by_id": four, "by_name": [
             {"name": n, "found": [basic(w["id"]) for w in listed if w.get("name") == n] or (list_error or "not found")} for n in NAMES]},
         "OJ-CALL-WORDS-LIVE-READ": {"by_id": [dict(basic(i), ai_services_called=hosts(i)) for i in CALL_WORDS],
@@ -147,4 +214,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try: sys.exit(main())
+    except Exception as e:   # no traceback: this log is public, and a value in one could be a person's
+        print(f"N8N READ: stopped on {type(e).__name__}"); sys.exit(1)

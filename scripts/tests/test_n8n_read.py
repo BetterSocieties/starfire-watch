@@ -23,8 +23,23 @@ WF = {
                          "activeVersion": {"nodes": [node("Every week", "scheduleTrigger", rule={"x": 1}),
                                                      node("Ask", "httpRequest", url="https://api.groq.com/v1")]}},
     "F2eI4GAbuLWhCvbx": {"name": "Eval", "active": True, "nodes": [node("Ask", "httpRequest", off=True, url="https://api.groq.com/v1")]},
+    "hmPe3xreM9DrSWNA": {"name": "Nudge", "active": True, "nodes": [node("Letter", "code", jsCode="refund"),
+                         node("Send it (send)", "httpRequest", method="POST", url="https://opsjuice.com/api/send"),
+                         node("Ask the allowance", "httpRequest", method="GET", url="https://opsjuice.com/api/mail/emails?limit=100")]},
     "hook1": {"name": "Hook", "active": True, "nodes": [node("In", "webhook", path="oj-scorecard-nurture")]},
 }
+
+
+
+def ran(t, *steps):
+    """One run as n8n returns it. Each mail step handed over one letter to a made-up person."""
+    item = {"json": {"to": "dana@example.com", "name": "SENTINEL_PERSON"}}
+    return {"startedAt": t, "status": "success", "data": {"resultData": {"runData": {
+        s: [{"executionStatus": "success", "data": {"main": [[item, item] if s == "Send it (send)" else [item]]}}] for s in steps}}}}
+
+
+NUDGE_RUNS = [[ran("2026-12-24T10:00:00.000Z", "Letter", "Ask the allowance"), ran("2026-12-24T09:00:00.000Z", "Letter", "Send it (send)")],
+              [ran("2026-12-23T11:53:00.000Z", "Letter"), ran("2026-12-23T11:52:59.000Z", "Letter", "Send it (send)")]]
 
 
 class Stub(BaseHTTPRequestHandler):
@@ -40,6 +55,10 @@ class Stub(BaseHTTPRequestHandler):
         p = u.path.removeprefix("/api/v1")
         if self.mode == "denied": return self.answer(403, {"message": "SENTINEL_BODY"})
         if self.mode == "moved" and p != "/elsewhere": return self.answer(302, {}, Location="/api/v1/elsewhere")
+        if self.mode == "odd" and p == "/executions": return self.answer(200, {"data": ["SENTINEL_PERSON"]})
+        if p == "/executions" and q["workflowId"] == ["hmPe3xreM9DrSWNA"]:
+            n = int(q.get("cursor", ["0"])[0]) if q["includeData"] == ["true"] else 0
+            return self.answer(200, {"data": NUDGE_RUNS[n], "nextCursor": "1" if n == 0 else "2"})
         if p == "/executions": return self.answer(200, {"data": [{"startedAt": "2026-12-01T00:00:00Z", "status": "success", "data": "SENTINEL_RUN"}]
                                                          if q["workflowId"] == ["GqGjwgxsgket8IHy"] else []})
         if p == "/workflows":
@@ -56,7 +75,8 @@ def run(mode=""):
     s = HTTPServer(("127.0.0.1", 0), Stub); threading.Thread(target=s.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "STATE" / "r.json"
-        env = {**os.environ, "N8N_URL": f"http://127.0.0.1:{s.server_port}", "N8N_API_KEY": KEY, "N8N_READ_REPORT": str(out), "no_proxy": "*"}
+        for n, ids in (("never.txt", "hook1  a reason\n# note\nhmPe3xreM9DrSWNA  same\n"), ("paused.txt", "hook1  a reason\n\ngone1  gone\n")): (Path(d) / n).write_text(ids)
+        env = {**os.environ, "N8N_LISTS": f"{d}/never.txt:{d}/paused.txt" + (":/dana@example.com" if mode == "no lists" else ""), "N8N_URL": f"http://127.0.0.1:{s.server_port}", "N8N_API_KEY": KEY, "N8N_READ_REPORT": str(out), "no_proxy": "*"}
         p = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
         raw = out.read_text() if out.exists() else ""
     s.shutdown(); s.server_close()
@@ -94,6 +114,25 @@ class Read(unittest.TestCase):
     def test_the_webhook_paths(self):
         a, b = self.r["OJ-PR7666-POD-READBACK"]["webhooks"]
         self.assertEqual((a["held_by"], b["held_by"][0]["id"], b["held_by"][0]["on"]), ("no workflow", "hook1", True))
+
+    def test_every_listed_workflow_is_named_on_or_off(self):
+        got = {x["id"]: (x["found"], x.get("on"), x["lists"]) for x in self.r["WORKFLOWS-THAT-HAVE-TO-STAY-OFF"]}
+        self.assertEqual(got, {"hook1": (True, True, ["never", "paused"]), "hmPe3xreM9DrSWNA": (True, True, ["never"]), "gone1": (False, None, ["paused"])})
+
+    def test_mail_since_the_order_is_counted_by_the_step_that_sends(self):
+        m = self.r["MAIL-SINCE-THE-DEC-23-ORDER"][0]
+        self.assertEqual((m["runs"], m["mail_steps"], m["history_reaches_back_to_the_start"]), (3, ["Send it (send)"], True))
+        self.assertEqual(m["runs_that_reached_a_mail_step"], [{"started": "2026-12-24T09:00:00.000Z", "steps": [{"step": "Send it (send)", "letters": 2, "result": "success"}]}])
+        self.assertNotIn("SENTINEL_PERSON", self.raw + self.log)
+
+    def test_one_odd_answer_never_costs_the_others(self):
+        rc, log, raw, _ = run("odd"); r = json.loads(raw)
+        self.assertEqual((rc, r["MAIL-SINCE-THE-DEC-23-ORDER"][0]["error"]), (1, "AttributeError"))
+        self.assertTrue(r["OJ-CALL-WORDS-LIVE-READ"]["every_workflow_on_that_calls_an_ai_service"]); self.assertNotIn("SENTINEL_", raw + log)
+
+    def test_a_crash_prints_its_kind_only(self):
+        rc, log, raw, _ = run("no lists")
+        self.assertEqual((rc, log.strip(), raw), (1, "N8N READ: stopped on FileNotFoundError", ""))
 
     def test_a_missing_workflow_is_an_answer_not_a_failure(self): self.assertEqual(self.rc, 0)
 
