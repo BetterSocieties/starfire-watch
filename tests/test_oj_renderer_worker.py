@@ -110,3 +110,14 @@ def test_a_refused_read_stops_without_the_body(monkeypatch):
             assert "HTTP 403" in str(e) and "secret body" not in str(e)
         else:
             raise AssertionError("passed on a refused read")
+
+
+def test_reach_counts_other_workers_without_names(tmp_path, monkeypatch, capsys):
+    os.environ["CLOUDFLARE_API_TOKEN"] = "t"
+    wide = dict(ANSWERS, **{"/scripts": [{"id": "oj-report-renderer"}, {"id": "other-worker"}],
+                           "/scripts/other-worker/settings": {"bindings": []}})
+    monkeypatch.setattr(r, "OPENER", opener(wide))
+    out = tmp_path / "reach.json"
+    assert r.main(["check", str(out)]) == 0
+    assert json.loads(out.read_text()) == {"listed": 2, "reads_other": True}
+    assert "other-worker" not in capsys.readouterr().out + out.read_text()
