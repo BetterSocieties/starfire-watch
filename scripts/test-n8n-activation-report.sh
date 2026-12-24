@@ -87,7 +87,8 @@ case "$url:$method" in
         if [ "$CASE_NAME" = switch_off ] && grep -qF '/workflows/held123/deactivate' "$STUB_LOG"; then on=false; fi
         body="${body/\{/{\"active\":$on,}"
       fi
-    fi ;;
+    fi
+    if [ "$CASE_NAME" != guard_no_state ] && [[ "$body" != *'"active"'* ]]; then body="${body/\{/{\"active\":false,}"; fi ;;
   */workflows/held123/deactivate:POST)
     if [ "$CASE_NAME" = switch_off_fail ]; then code=403; body='{"message":"SENTINEL_RAW_ERROR"}'; fi ;;
   */workflows/held123:PUT)
@@ -149,6 +150,7 @@ assert public['status'] == private['status']
 assert private['never_activate_guard']['checked'] == 1
 assert 'failures' in private and 'skipped_detail' in private
 assert 'activated_detail' not in public and 'deactivated_detail' not in public
+assert 'final_state' not in public['never_activate_guard']
 assert len(private['activated_detail']) == public['newly_activated']
 held = [{'id': 'held123', 'name': 'SENTINEL_HELD_NAME'}]
 assert private['deactivated_detail'] == (held if scenario == 'switch_off' else [])
@@ -171,6 +173,7 @@ elif scenario in ('switch_off_fail', 'switch_off_unverified'):
 elif scenario == 'guard_no_state':
     assert public['status'] == 'failure' and public['never_activate_guard']['failed'] == 1
     assert private['never_activate_guard']['errors'] == [{'id': 'held123', 'name': 'SENTINEL_HELD_NAME', 'stage': 'state', 'http_code': 'unknown'}]
+    assert private['never_activate_guard']['final_state'] == [dict(held[0], state='unknown')]
 elif scenario == 'mixed':
     assert public['status'] == 'failure' and public['failed'] == 1
     assert private['failures'][0]['id'] == 'bad123'
@@ -189,6 +192,8 @@ elif scenario == 'guard_get_fail':
     assert private['never_activate_guard']['errors'][0] == {'id': 'held123', 'name': '', 'stage': 'get', 'http_code': '503'}
 elif scenario == 'guard_no_drift':
     assert public['status'] == 'success' and public['never_activate_guard']['corrected'] == 0
+    # Already off at the first read: not in deactivated_detail, but named as off at the last one.
+    assert private['never_activate_guard']['final_state'] == [dict(held[0], state='off')]
 elif scenario in ('guard_empty_nodes', 'guard_wrong_workflow', 'guard_missing_node', 'guard_duplicate_node', 'guard_unverified', 'guard_string_disabled'):
     assert public['status'] == 'failure' and public['never_activate_guard']['corrected'] == 0
     assert private['never_activate_guard']['errors'][0] == {'id': 'held123', 'name': 'SENTINEL_HELD_NAME', 'stage': 'verify', 'http_code': 'verification_failed'}
@@ -212,10 +217,10 @@ run_case guard_duplicate_node 1
 run_case guard_missing_identity 1
 run_case guard_string_disabled 1
 run_case guard_no_drift 0
+run_case guard_no_state 1
 run_case switch_off 0
 run_case switch_off_fail 1
 run_case switch_off_unverified 1
-run_case guard_no_state 1
 
 # Extract and execute the publish step from the actual workflow, with local git only.
 python3 - "$repo/.github/workflows/n8n-activate.yml" "$test_root/publish.sh" <<'PY'

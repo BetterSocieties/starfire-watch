@@ -20,8 +20,9 @@ corrections="$tmp/corrections.jsonl"
 guard_errors="$tmp/guard-errors.jsonl"
 activated_detail="$tmp/activated.jsonl"
 deactivated_detail="$tmp/deactivated.jsonl"
+guard_state="$tmp/guard-state.jsonl"
 : > "$ids"; : > "$failures"; : > "$skipped_detail"; : > "$corrections"; : > "$guard_errors"
-: > "$activated_detail"; : > "$deactivated_detail"
+: > "$activated_detail"; : > "$deactivated_detail"; : > "$guard_state"
 mkdir -p "$(dirname "$PUBLIC_REPORT")" "$(dirname "$PRIVATE_REPORT")"
 # Remove only these run outputs so an early failure cannot publish old evidence.
 rm -f -- "$PUBLIC_REPORT" "$PRIVATE_REPORT"
@@ -400,6 +401,30 @@ with open(sys.argv[1], 'a') as out:
 PY
 done
 
+# The proof: one last read of every listed workflow, so one that was already off is named too.
+# Only off, or gone from the pod, is clean.
+for id in "${NEVER_IDS[@]}"; do
+  [ -z "$id" ] && continue
+  code=$(request "$tmp/final.json" "$API/workflows/$id")
+  case "$code" in
+    200) state=$(switch_state "$tmp/final.json" "$id") ;;
+    404) state=absent ;;
+    *) state="http_$code" ;;
+  esac
+  python3 - "$guard_state" "$tmp/final.json" "$id" "$state" <<'PY'
+import json, sys
+try:
+    name = json.load(open(sys.argv[2])).get('name') or ''
+except (ValueError, AttributeError):
+    name = ''
+with open(sys.argv[1], 'a') as out:
+    out.write(json.dumps({'id': sys.argv[3], 'name': name, 'state': sys.argv[4]}) + '\n')
+PY
+  if [ "$state" != off ] && [ "$state" != absent ] && ! grep -qF "\"$id\"" "$guard_errors"; then
+    guard_failed=$((guard_failed+1)); guard_name=""; record_guard_error "$id" final-state "$state"
+  fi
+done
+
 status=success
 if [ "$list_failed" -ne 0 ] || [ "$fail" -ne 0 ] || [ "$guard_failed" -ne 0 ] || [ "$lists_failed" -ne 0 ]; then status=failure; fi
 # Say in words why a run failed, so a list mismatch alone is never read as a broken workflow.
@@ -415,7 +440,7 @@ else
     failure_summary="Only the two paused lists differ. Every workflow was handled as listed."
   fi
 fi
-python3 - "$PRIVATE_REPORT" "$PUBLIC_REPORT" "$failures" "$skipped_detail" "$corrections" "$guard_errors" "$RUN_ID" "$RUN_ATTEMPT" "$status" "$total" "$ok" "$already" "$fail" "$skipped" "$never" "$archived" "$cred_fail" "$webhook_fail" "$notrigger_fail" "$other_fail" "$guard_checked" "$guard_corrected" "$guard_failed" "$list_failed" "$list_failure_reason" "$guard_absent" "$activated_detail" "$deactivated_detail" "$lists_failed" "$tmp/paused-only.txt" "$tmp/never-only.txt" "$failure_summary" 2>/dev/null <<'PY'
+python3 - "$PRIVATE_REPORT" "$PUBLIC_REPORT" "$failures" "$skipped_detail" "$corrections" "$guard_errors" "$RUN_ID" "$RUN_ATTEMPT" "$status" "$total" "$ok" "$already" "$fail" "$skipped" "$never" "$archived" "$cred_fail" "$webhook_fail" "$notrigger_fail" "$other_fail" "$guard_checked" "$guard_corrected" "$guard_failed" "$list_failed" "$list_failure_reason" "$guard_absent" "$activated_detail" "$deactivated_detail" "$lists_failed" "$tmp/paused-only.txt" "$tmp/never-only.txt" "$failure_summary" "$guard_state" 2>/dev/null <<'PY'
 import json, pathlib, sys
 from datetime import datetime, timezone
 
@@ -423,7 +448,7 @@ from datetime import datetime, timezone
  status, total, activated, already, failed, skipped, never, archived, cred, webhook,
  no_trigger, other, checked, corrected, guard_failed, list_failed, list_reason, absent,
  activated_path, deactivated_path, lists_failed, paused_only_path, never_only_path,
- failure_summary) = sys.argv[1:]
+ failure_summary, guard_state_path) = sys.argv[1:]
 def rows(path):
     return [json.loads(line) for line in pathlib.Path(path).read_text().splitlines() if line]
 summary = {
@@ -447,7 +472,8 @@ summary = {
 private = dict(summary, failure_summary=failure_summary, failures=rows(failures_path), skipped_detail=rows(skipped_path),
                activated_detail=rows(activated_path), deactivated_detail=rows(deactivated_path),
                never_activate_guard=dict(summary['never_activate_guard'], corrections=rows(corrections_path),
-                                         errors=rows(guard_errors_path)),
+                                         errors=rows(guard_errors_path),
+                                         final_state=rows(guard_state_path)),
                paused_lists={'match': lists_failed == '0',
                              'only_in_starfire_core': pathlib.Path(paused_only_path).read_text().split(),
                              'only_in_never_activate': pathlib.Path(never_only_path).read_text().split()},

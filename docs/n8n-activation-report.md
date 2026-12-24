@@ -24,7 +24,8 @@ comparison fails. The guard first switches off any listed workflow that is on, w
 `/deactivate` call and a read-back, and only then disables its automatic triggers.
 Switching off removes the workflow's webhook and stops its schedule or polling, so
 nothing new starts. The private report names each workflow the run switched on
-(`activated_detail`) or off (`deactivated_detail`). A failed switch-off is recorded
+(`activated_detail`) or off (`deactivated_detail`), and what the last read said of every
+listed workflow (`never_activate_guard.final_state`: `off`, `absent`, or a failure). A failed switch-off is recorded
 in the guard's errors as `deactivate` or `deactivate-verify`. Every guard error carries the
 workflow's ID and name; the name is empty only when the first read of that workflow failed. A guard
 correction counts only after a successful PUT and a read-back that confirms automatic triggers are disabled. The report still records

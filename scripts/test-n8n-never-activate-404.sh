@@ -53,7 +53,7 @@ while [ "$#" -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -X) method="$2"; 
 echo "$method $url" >> "$QVP_CALLS"
 case "$method $url" in
   "GET "*/workflows/qvpWsiLdpnb55vtt) cat "$QVP_STATE" > "$out"; printf 200 ;;
-  "PUT "*/workflows/qvpWsiLdpnb55vtt) python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["id"]="qvpWsiLdpnb55vtt"; json.dump(d,open(sys.argv[2],"w"))' "${body#@}" "$QVP_STATE"; cat "$QVP_STATE" > "$out"; printf 200 ;;
+  "PUT "*/workflows/qvpWsiLdpnb55vtt) python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["id"]="qvpWsiLdpnb55vtt"; d["active"]=False; json.dump(d,open(sys.argv[2],"w"))' "${body#@}" "$QVP_STATE"; cat "$QVP_STATE" > "$out"; printf 200 ;;
   "POST "*/workflows/qvpWsiLdpnb55vtt/deactivate) sed -i 's/"active": *true/"active":false/' "$QVP_STATE"; cat "$QVP_STATE" > "$out"; printf 200 ;;
   *"/activate"*) echo "ACTIVATED $url" >> "$QVP_CALLS"; printf '{}' > "$out"; printf 200 ;;
   "GET "*/workflows*) printf '{"data":[{"id":"qvpWsiLdpnb55vtt","name":"PROD-OJ-ReplyJudge-WriteVerdict-v1.1","active":%s}],"nextCursor":null}' "$QVP_ACTIVE" > "$out"; printf 200 ;;
@@ -130,6 +130,7 @@ report, bad, five = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3].split
 off = {(x['id'], x['name']) for x in report['deactivated_detail']}
 assert off == {(i, 'name of ' + i) for i in five if i != bad}, off
 assert report['status'] == ('failure' if bad else 'success')
+assert {x['id']: x['state'] for x in report['never_activate_guard']['final_state']} == {i: 'on' if i == bad else 'off' for i in five}
 assert [(e['id'], e['name']) for e in report['never_activate_guard']['errors']] == ([(bad, 'name of ' + bad)] if bad else [])
 PY
   echo "PASS five, $label"
