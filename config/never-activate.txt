@@ -12,6 +12,11 @@
 # Format: an id, then two spaces, then a one-line reason. Keep each entry to one line so a
 # simple line-based reader never mistakes a comment continuation for a second id.
 #
+# LIST IT FIRST. This job switches on every workflow it can that isn't named here or on
+# starfire-core's config/deliberately-paused-workflows.txt, about every 2 hours. So a workflow
+# switched off by hand, but not listed first, comes back on by itself at the next run. To stop
+# one, add its line to both lists: the next run switches it off and reads it back.
+#
 # Removing a line here is a decision for whoever owns OpsJuice cold sending, made on the
 # record in a commit that says why, the same way this comment says why the line was added.
 # xNWE0BuyBOePIBbU released 2026-09-16 on card 3916, on the two live numbers the hold named: a mailbox verifier answering again, and a 3 day bounce rate of 0.0 in every 100 against a line of 2.0. Matching removal made in starfire-core config/deliberately-paused-workflows.txt in the same hour.
