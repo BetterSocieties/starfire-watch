@@ -437,7 +437,7 @@ else
   if [ "$hold_all" -eq 1 ]; then failure_summary="$failure_summary the paused list in starfire-core couldn't be read, so nothing was switched on;"
   elif [ "$lists_failed" -eq 1 ]; then failure_summary="$failure_summary the two paused lists differ;"; fi
   if [ "$lists_failed" -eq 1 ] && [ "$hold_all" -eq 0 ] && [ "$list_failed$fail$guard_failed" = 000 ]; then
-    failure_summary="Only the two paused lists differ. Every workflow was handled as listed."
+    failure_summary="Only the two paused lists differ. One named only in starfire-core was not switched on, but if it was already on it still is: add it to never-activate.txt."
   fi
 fi
 python3 - "$PRIVATE_REPORT" "$PUBLIC_REPORT" "$failures" "$skipped_detail" "$corrections" "$guard_errors" "$RUN_ID" "$RUN_ATTEMPT" "$status" "$total" "$ok" "$already" "$fail" "$skipped" "$never" "$archived" "$cred_fail" "$webhook_fail" "$notrigger_fail" "$other_fail" "$guard_checked" "$guard_corrected" "$guard_failed" "$list_failed" "$list_failure_reason" "$guard_absent" "$activated_detail" "$deactivated_detail" "$lists_failed" "$tmp/paused-only.txt" "$tmp/never-only.txt" "$failure_summary" "$guard_state" 2>/dev/null <<'PY'

@@ -180,9 +180,9 @@ PY
 printf '# note\nboth111  same\n' > "$t4/paused.txt"
 lists_run "same ids: run is clean, the unlisted one is switched on" 0 "" "" "core222 " "Nothing failed."
 printf 'both111  same\n\ncore222  paused there only\n' > "$t4/paused.txt"
-lists_run "one only in starfire-core: not switched on, run fails" 1 "core222" "" "" "Only the two paused lists differ. Every workflow was handled as listed."
+lists_run "one only in starfire-core: not switched on, run fails" 1 "core222" "" "" "Only the two paused lists differ. One named only in starfire-core was not switched on, but if it was already on it still is: add it to never-activate.txt."
 printf 'core222  paused there only\n' > "$t4/paused.txt"
-lists_run "different both ways: run fails and names both" 1 "core222" "both111" "" "Only the two paused lists differ. Every workflow was handled as listed."
+lists_run "different both ways: run fails and names both" 1 "core222" "both111" "" "Only the two paused lists differ. One named only in starfire-core was not switched on, but if it was already on it still is: add it to never-activate.txt."
 rm -f "$t4/paused.txt"
 lists_run "paused list missing: nothing is switched on, run fails" 1 "" "both111" "" "Failed: the paused list in starfire-core couldn't be read, so nothing was switched on;"
 grep -q 'config/deliberately-paused-workflows.txt$' "$repo/.github/workflows/n8n-activate.yml" \
