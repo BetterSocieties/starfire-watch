@@ -166,23 +166,24 @@ lists_run() {
     N8N_PRIVATE_REPORT="$t4/project/core/STATE/r.json" N8N_PAUSED_LIST="$t4/paused.txt" bash scripts/n8n-activate.sh) > "$t4/log" 2>&1 || rc=$?
   [ "$rc" -eq "$want_rc" ] || { echo "FAIL lists, $label: rc=$rc want $want_rc"; cat "$t4/log"; exit 1; }
   [ "$(grep -o 'workflows/[^/]*/activate$' "$t4/calls" | cut -d/ -f2 | tr '\n' ' ')" = "$activated" ] || { echo "FAIL lists, $label: switched on the wrong ones"; cat "$t4/calls"; exit 1; }
-  python3 - "$t4/project/core/STATE/r.json" "$t4/project/data/s.json" "$t4/log" "$want_rc" "$core_only" "$here_only" <<'PY'
+  python3 - "$t4/project/core/STATE/r.json" "$t4/project/data/s.json" "$t4/log" "$want_rc" "$core_only" "$here_only" "$6" <<'PY'
 import json, sys
 private, public, log = json.load(open(sys.argv[1])), open(sys.argv[2]).read(), open(sys.argv[3]).read()
 assert private['paused_lists'] == {'match': sys.argv[4] == '0', 'only_in_starfire_core': sys.argv[5].split(),
                                    'only_in_never_activate': sys.argv[6].split()}, private['paused_lists']
+assert private['failure_summary'] == sys.argv[7] and 'SUMMARY: ' + sys.argv[7] in log, private['failure_summary']
 assert 'core222' not in public + log and 'both111' not in public + log and 'paused_lists' not in public
 PY
   echo "PASS lists, $label"
 }
 printf '# note\nboth111  same\n' > "$t4/paused.txt"
-lists_run "same ids: run is clean, the unlisted one is switched on" 0 "" "" "core222 "
+lists_run "same ids: run is clean, the unlisted one is switched on" 0 "" "" "core222 " "Nothing failed."
 printf 'both111  same\n\ncore222  paused there only\n' > "$t4/paused.txt"
-lists_run "one only in starfire-core: not switched on, run fails" 1 "core222" "" ""
+lists_run "one only in starfire-core: not switched on, run fails" 1 "core222" "" "" "Only the two paused lists differ. Every workflow was handled as listed."
 printf 'core222  paused there only\n' > "$t4/paused.txt"
-lists_run "different both ways: run fails and names both" 1 "core222" "both111" ""
+lists_run "different both ways: run fails and names both" 1 "core222" "both111" "" "Only the two paused lists differ. Every workflow was handled as listed."
 rm -f "$t4/paused.txt"
-lists_run "paused list missing: nothing is switched on, run fails" 1 "" "both111" ""
+lists_run "paused list missing: nothing is switched on, run fails" 1 "" "both111" "" "Failed: the paused list in starfire-core couldn't be read, so nothing was switched on;"
 grep -q 'config/deliberately-paused-workflows.txt$' "$repo/.github/workflows/n8n-activate.yml" \
   && grep -q 'N8N_PAUSED_LIST: core/config/deliberately-paused-workflows.txt' "$repo/.github/workflows/n8n-activate.yml" \
   || { echo "FAIL the job does not load starfire-core's paused list"; exit 1; }

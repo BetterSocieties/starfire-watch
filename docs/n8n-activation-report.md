@@ -14,7 +14,8 @@ from activating workflows as a side effect.
 starfire-core keeps its own list of paused workflows
 (`config/deliberately-paused-workflows.txt`). The job reads both lists. An ID on either
 one is never switched on, and a difference between them fails the run. The private
-report names the differing IDs under `paused_lists`; the public log has the counts. If
+report names the differing IDs under `paused_lists`; the public log has the counts. Both
+say in words why a run failed (`failure_summary`), and when it's only the lists. If
 starfire-core's list can't be read, the run switches nothing on and fails. A change to one
 list needs the same change in the other repository.
 

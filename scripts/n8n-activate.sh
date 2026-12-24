@@ -402,14 +402,28 @@ done
 
 status=success
 if [ "$list_failed" -ne 0 ] || [ "$fail" -ne 0 ] || [ "$guard_failed" -ne 0 ] || [ "$lists_failed" -ne 0 ]; then status=failure; fi
-python3 - "$PRIVATE_REPORT" "$PUBLIC_REPORT" "$failures" "$skipped_detail" "$corrections" "$guard_errors" "$RUN_ID" "$RUN_ATTEMPT" "$status" "$total" "$ok" "$already" "$fail" "$skipped" "$never" "$archived" "$cred_fail" "$webhook_fail" "$notrigger_fail" "$other_fail" "$guard_checked" "$guard_corrected" "$guard_failed" "$list_failed" "$list_failure_reason" "$guard_absent" "$activated_detail" "$deactivated_detail" "$lists_failed" "$tmp/paused-only.txt" "$tmp/never-only.txt" 2>/dev/null <<'PY'
+# Say in words why a run failed, so a list mismatch alone is never read as a broken workflow.
+if [ "$status" = success ]; then failure_summary="Nothing failed."
+else
+  failure_summary="Failed:"
+  [ "$list_failed" -eq 0 ] || failure_summary="$failure_summary the workflow list couldn't be read;"
+  [ "$fail" -eq 0 ] || failure_summary="$failure_summary $fail workflow(s) couldn't be switched on;"
+  [ "$guard_failed" -eq 0 ] || failure_summary="$failure_summary $guard_failed listed workflow(s) couldn't be kept off;"
+  if [ "$hold_all" -eq 1 ]; then failure_summary="$failure_summary the paused list in starfire-core couldn't be read, so nothing was switched on;"
+  elif [ "$lists_failed" -eq 1 ]; then failure_summary="$failure_summary the two paused lists differ;"; fi
+  if [ "$lists_failed" -eq 1 ] && [ "$hold_all" -eq 0 ] && [ "$list_failed$fail$guard_failed" = 000 ]; then
+    failure_summary="Only the two paused lists differ. Every workflow was handled as listed."
+  fi
+fi
+python3 - "$PRIVATE_REPORT" "$PUBLIC_REPORT" "$failures" "$skipped_detail" "$corrections" "$guard_errors" "$RUN_ID" "$RUN_ATTEMPT" "$status" "$total" "$ok" "$already" "$fail" "$skipped" "$never" "$archived" "$cred_fail" "$webhook_fail" "$notrigger_fail" "$other_fail" "$guard_checked" "$guard_corrected" "$guard_failed" "$list_failed" "$list_failure_reason" "$guard_absent" "$activated_detail" "$deactivated_detail" "$lists_failed" "$tmp/paused-only.txt" "$tmp/never-only.txt" "$failure_summary" 2>/dev/null <<'PY'
 import json, pathlib, sys
 from datetime import datetime, timezone
 
 (private_path, public_path, failures_path, skipped_path, corrections_path, guard_errors_path, run_id, run_attempt,
  status, total, activated, already, failed, skipped, never, archived, cred, webhook,
  no_trigger, other, checked, corrected, guard_failed, list_failed, list_reason, absent,
- activated_path, deactivated_path, lists_failed, paused_only_path, never_only_path) = sys.argv[1:]
+ activated_path, deactivated_path, lists_failed, paused_only_path, never_only_path,
+ failure_summary) = sys.argv[1:]
 def rows(path):
     return [json.loads(line) for line in pathlib.Path(path).read_text().splitlines() if line]
 summary = {
@@ -430,7 +444,7 @@ summary = {
     'never_activate_guard': {'checked': int(checked), 'corrected': int(corrected),
                              'failed': int(guard_failed), 'absent': int(absent)},
 }
-private = dict(summary, failures=rows(failures_path), skipped_detail=rows(skipped_path),
+private = dict(summary, failure_summary=failure_summary, failures=rows(failures_path), skipped_detail=rows(skipped_path),
                activated_detail=rows(activated_path), deactivated_detail=rows(deactivated_path),
                never_activate_guard=dict(summary['never_activate_guard'], corrections=rows(corrections_path),
                                          errors=rows(guard_errors_path)),
@@ -447,6 +461,7 @@ if [ "$report_rc" -ne 0 ]; then
   exit 1
 fi
 echo "ACTIVATE RESULT: status=$status newly_activated=$ok already_active=$already failed=$fail skipped=$skipped never_activate_policy=$never archived=$archived total=$total"
+echo "SUMMARY: $failure_summary"
 echo "FAILURE BUCKETS: missing-cred=$cred_fail no-trigger=$notrigger_fail webhook-collision=$webhook_fail other=$other_fail"
 echo "PAUSED LISTS: match=$([ "$lists_failed" -eq 0 ] && echo yes || echo no) only_in_starfire_core=$(wc -l < "$tmp/paused-only.txt" | tr -d ' ') only_in_never_activate=$(wc -l < "$tmp/never-only.txt" | tr -d ' ')"
 echo "NEVER-ACTIVATE GUARD: checked=$guard_checked corrected=$guard_corrected failed=$guard_failed absent=$guard_absent"
