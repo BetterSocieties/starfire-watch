@@ -33,13 +33,25 @@ WF = {
 
 def ran(t, *steps):
     """One run as n8n returns it. Each mail step handed over one letter to a made-up person."""
-    item = {"json": {"to": "dana@example.com", "name": "SENTINEL_PERSON"}}
+    item = {"json": {"statusCode": 200, "body": {"id": "mail1", "to": "dana@example.com", "name": "SENTINEL_PERSON"}}}
     return {"startedAt": t, "status": "success", "data": {"resultData": {"runData": {
         s: [{"executionStatus": "success", "data": {"main": [[item, item] if s == "Send it (send)" else [item]]}}] for s in steps}}}}
 
 
 NUDGE_RUNS = [[ran("2026-12-24T10:00:00.000Z", "Letter", "Ask the allowance"), ran("2026-12-24T09:00:00.000Z", "Letter", "Send it (send)")],
               [ran("2026-12-23T11:53:00.000Z", "Letter"), ran("2026-12-23T11:52:59.000Z", "Letter", "Send it (send)")]]
+
+
+def changed(mode):
+    """The same runs with one thing wrong. None of these may read as a sure count."""
+    pages = json.loads(json.dumps(NUDGE_RUNS)); run = pages[0][1]; steps = run["data"]["resultData"]["runData"]; mail = steps["Send it (send)"][0]
+    if mode == "stopped": mail.update(executionStatus="error", error={"message": "SENTINEL_BODY"}, data={"main": [[]]})
+    if mode == "no id": mail["data"]["main"][0][1]["json"] = {"error": "SENTINEL_BODY"}
+    if mode == "too large": run.update(dataTooLargeToDisplay=True); steps.clear()
+    if mode == "short": pages[1].pop()
+    if mode == "only errors":
+        for e in pages[0] + pages[1]: e["status"] = "error"
+    return pages
 
 
 class Stub(BaseHTTPRequestHandler):
@@ -51,14 +63,15 @@ class Stub(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(json.dumps(body).encode())
     def do_GET(self):
         u = urlparse(self.path); q = parse_qs(u.query)
-        self.calls.append(("GET", u.path, self.headers.get("X-N8N-API-KEY")))
+        self.calls.append(("GET", u.path, self.headers.get("X-N8N-API-KEY"), self.headers.get("User-Agent")))
         p = u.path.removeprefix("/api/v1")
         if self.mode == "denied": return self.answer(403, {"message": "SENTINEL_BODY"})
         if self.mode == "moved" and p != "/elsewhere": return self.answer(302, {}, Location="/api/v1/elsewhere")
         if self.mode == "odd" and p == "/executions": return self.answer(200, {"data": ["SENTINEL_PERSON"]})
         if p == "/executions" and q["workflowId"] == ["hmPe3xreM9DrSWNA"]:
             n = int(q.get("cursor", ["0"])[0]) if q["includeData"] == ["true"] else 0
-            return self.answer(200, {"data": NUDGE_RUNS[n], "nextCursor": "1" if n == 0 else "2"})
+            if self.mode == "page fails" and n: return self.answer(502, {"message": "SENTINEL_BODY"})
+            return self.answer(200, {"data": changed(self.mode)[n], "nextCursor": "1" if n == 0 else None if self.mode == "short" else "2"})
         if p == "/executions": return self.answer(200, {"data": [{"startedAt": "2026-12-01T00:00:00Z", "status": "success", "data": "SENTINEL_RUN"}]
                                                          if q["workflowId"] == ["GqGjwgxsgket8IHy"] else []})
         if p == "/workflows":
@@ -66,7 +79,7 @@ class Stub(BaseHTTPRequestHandler):
             return self.answer(200, {"data": rows[3:], "nextCursor": None} if q.get("cursor") else {"data": rows[:3], "nextCursor": "2"})
         i = p.rsplit("/", 1)[-1]
         self.answer(*((200, dict(WF[i], id=i)) if i in WF else (404, {"message": "SENTINEL_BODY"})))
-    def refuse(self): self.calls.append((self.command, self.path, None)); self.answer(500, {})
+    def refuse(self): self.calls.append((self.command, self.path, None, None)); self.answer(500, {})
     do_POST = do_PUT = do_PATCH = do_DELETE = refuse
 
 
@@ -89,6 +102,7 @@ class Read(unittest.TestCase):
 
     def test_it_only_reads(self):
         self.assertEqual({c[0] for c in self.calls}, {"GET"}); self.assertEqual({c[2] for c in self.calls}, {KEY})
+        self.assertEqual({c[3] for c in self.calls}, {"starfire-watch-read/1.0"})
 
     def test_nothing_private_gets_out(self):
         for s in (KEY, "SENTINEL_", "dana@example.com", "ZXCVBNMASDFGHJKLQWERTYUIOP12"): self.assertNotIn(s, self.raw + self.log)
@@ -122,8 +136,17 @@ class Read(unittest.TestCase):
     def test_mail_since_the_order_is_counted_by_the_step_that_sends(self):
         m = self.r["MAIL-SINCE-THE-DEC-23-ORDER"][0]
         self.assertEqual((m["runs"], m["mail_steps"], m["history_reaches_back_to_the_start"]), (3, ["Send it (send)"], True))
-        self.assertEqual(m["runs_that_reached_a_mail_step"], [{"started": "2026-12-24T09:00:00.000Z", "steps": [{"step": "Send it (send)", "letters": 2, "result": "success"}]}])
+        self.assertEqual(m["runs_that_reached_a_mail_step"], [{"started": "2026-12-24T09:00:00.000Z", "steps": [{"step": "Send it (send)", "letters": 2, "at_least": 2, "result": "success"}]}])
+        self.assertEqual((m["letters_sent"], m["not_sure_because"]), (2, []))
         self.assertNotIn("SENTINEL_PERSON", self.raw + self.log)
+
+    def test_a_count_that_could_miss_a_letter_is_never_a_number(self):
+        for mode, least, why in (("stopped", 0, "stopped or gave no id"), ("no id", 1, "stopped or gave no id"), ("too large", 0, "data couldn't be read"),
+                                 ("short", 2, "reach back"), ("only errors", 2, "no finished run"), ("page fails", 2, "a page of runs")):
+            with self.subTest(mode):
+                _, log, raw, _ = run(mode); m = json.loads(raw)["MAIL-SINCE-THE-DEC-23-ORDER"][0]
+                self.assertEqual((m["letters_sent"], m["letters_sent_at_least"]), (None, least)); self.assertIn(why, " ".join(m["not_sure_because"]))
+                self.assertNotIn("SENTINEL_", raw + log)
 
     def test_one_odd_answer_never_costs_the_others(self):
         rc, log, raw, _ = run("odd"); r = json.loads(raw)

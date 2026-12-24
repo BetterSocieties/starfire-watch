@@ -41,7 +41,8 @@ class Pod:
     def get(self, path, **query):
         """(json, None) or (None, why). The reason is a status code or an error's kind, never the body."""
         url = f"{self.api}{path}" + ("?" + urllib.parse.urlencode(query) if query else "")
-        req = urllib.request.Request(url, method="GET", headers={"X-N8N-API-KEY": self.key, "Accept": "application/json"})
+        req = urllib.request.Request(url, method="GET", headers={"X-N8N-API-KEY": self.key, "Accept": "application/json",
+                                                                   "User-Agent": "starfire-watch-read/1.0"})   # Python's own name is refused by some fronts
         try:
             with self.opener.open(req, timeout=40) as r: data = json.loads(r.read())
             self.ok += 1
@@ -98,32 +99,49 @@ def mail_steps(w):
                    and (n.get("parameters") or {}).get("method") == "POST"})
 
 
+def letters_of(step, passes):
+    """Letters the mail service took: answers that carry its id. A step that stopped, or an answer with no id, may still have sent."""
+    answers = [i.get("json") or {} for r in passes for o in ((r.get("data") or {}).get("main") or []) for i in o or []]
+    taken = sum(1 for a in answers if a.get("id") or (isinstance(a.get("body"), dict) and a["body"].get("id")))
+    result = passes[-1].get("executionStatus") or ("error" if passes[-1].get("error") else "success")
+    sure = result == "success" and taken == len(answers)
+    return {"step": step, "letters": taken if sure else None, "at_least": taken, "result": result}
+
+
 def mail_runs(pod, w, since):
-    """Counts and times only. A run's data is looked at for which mail steps ran and how many letters each handed over, then dropped."""
+    """Counts and times only. A run's data is looked at for which mail steps ran and how many letters each handed over, then dropped.
+    letters_sent is a number only when nothing could be missing from it. Otherwise it's null and the reasons stand beside it."""
     steps, start = mail_steps(w), when(since)
     out = {"since": since, "mail_steps": steps, "keeps_finished_runs": (w.get("settings") or {}).get("saveDataSuccessExecution") or "the pod's default",
            "runs": 0, "run_times": [], "runs_that_reached_a_mail_step": [], "runs_without_readable_data": 0, "error": None}
-    cursor, oldest, covered = None, None, False
+    cursor, oldest, covered, finished = None, None, False, False
     for _ in range(200):
         page, why = pod.get("/executions", workflowId=w["id"], limit=20, includeData="true", **({"cursor": cursor} if cursor else {}))
         if why: out["error"] = why; break
         for e in page.get("data") or []:
             t = when(e.get("startedAt"))
             if t is None: continue
-            oldest = e["startedAt"]
+            oldest = e["startedAt"]; finished = finished or e.get("status") == "success"
             if t < start: covered = True; break
             out["runs"] += 1; out["run_times"].append(e["startedAt"])
             data = e.get("data")
             ran = ((data.get("resultData") or {}).get("runData") if isinstance(data, dict) else None)
-            if not isinstance(ran, dict): out["runs_without_readable_data"] += 1; continue
-            hit = [{"step": s, "letters": sum(len(o or []) for r in ran[s] for o in ((r.get("data") or {}).get("main") or [])),
-                    "result": ran[s][-1].get("executionStatus") or ("error" if ran[s][-1].get("error") else "success")} for s in steps if ran.get(s)]
+            if not isinstance(ran, dict) or not ran or e.get("dataTooLargeToDisplay"): out["runs_without_readable_data"] += 1; continue
+            hit = [letters_of(s, ran[s]) for s in steps if ran.get(s)]
             if hit: out["runs_that_reached_a_mail_step"].append({"started": e["startedAt"], "steps": hit})
         cursor = page.get("nextCursor")
         if covered or not cursor: break
     out["oldest_run_looked_at"] = oldest
     # Without an older run on record, runs before the oldest one may have been cleared away.
     out["history_reaches_back_to_the_start"] = covered
+    hits = [h for x in out["runs_that_reached_a_mail_step"] for h in x["steps"]]
+    out["letters_sent_at_least"] = sum(h["at_least"] for h in hits)
+    out["not_sure_because"] = [why for why, bad in (
+        ("a page of runs couldn't be read", out["error"]), ("the history doesn't reach back to the start", not covered),
+        ("no finished run is on record, so they may not be kept", not finished or out["keeps_finished_runs"] == "none"),
+        ("a run's data couldn't be read", out["runs_without_readable_data"]), ("no step that mails was found", not steps),
+        ("a mail step stopped or gave no id, so letters may have gone", any(h["letters"] is None for h in hits))) if bad]
+    out["letters_sent"] = None if out["not_sure_because"] else out["letters_sent_at_least"]
     return out
 
 
