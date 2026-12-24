@@ -137,3 +137,53 @@ PY
 five_run "all on, all go off and are named" "" "" 0
 five_run "one unpublish refused (403): run fails and names it" J3IloUaJgbH6wodE "" 1
 five_run "one still on after unpublish: run fails and names it" "" GqGjwgxsgket8IHy 1
+
+# The two lists. A workflow that only starfire-core lists as paused is never switched on, and any difference
+# between the lists, or a paused list that can't be read, fails the run. Public output carries counts only.
+t4="$(mktemp -d "${TMPDIR:-/tmp}/n8n-lists-test.XXXXXXXX")"
+trap 'rm -rf -- "$t" "$t2" "$t3" "$t4"' EXIT
+mkdir -p "$t4/bin" "$t4/project/scripts" "$t4/project/config" "$t4/project/data" "$t4/project/core/STATE"
+cp "$repo/scripts/n8n-activate.sh" "$t4/project/scripts/"
+printf '# a comment\nboth111  held here and there\n' > "$t4/project/config/never-activate.txt"
+cat > "$t4/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+out=/dev/null; method=GET
+while [ "$#" -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -X) method="$2"; shift 2 ;; -H|-w|--data-urlencode|--data-binary) shift 2 ;; *) url="$1"; shift ;; esac; done
+echo "$method $url" >> "$LISTS_DIR/calls"
+case "$method $url" in
+  "POST "*/activate) printf '{}' > "$out" ;;
+  "GET "*/workflows/*) printf '{"id":"%s","name":"n","active":false,"nodes":[],"connections":{},"settings":{}}' "${url##*/}" > "$out" ;;
+  "GET "*/workflows*) printf '{"data":[{"id":"both111","active":false,"name":"a"},{"id":"core222","active":false,"name":"b"}],"nextCursor":null}' > "$out" ;;
+esac
+printf 200
+STUB
+chmod +x "$t4/bin/curl"
+lists_run() {
+  local label="$1" want_rc="$2" core_only="$3" here_only="$4" activated="$5" rc=0
+  rm -f "$t4/calls"
+  (cd "$t4/project" && LISTS_DIR="$t4" PATH="$t4/bin:$PATH" N8N_URL=https://invalid.example N8N_API_KEY=fake \
+    GITHUB_RUN_ID=t4 GITHUB_RUN_ATTEMPT=1 N8N_PUBLIC_REPORT="$t4/project/data/s.json" \
+    N8N_PRIVATE_REPORT="$t4/project/core/STATE/r.json" N8N_PAUSED_LIST="$t4/paused.txt" bash scripts/n8n-activate.sh) > "$t4/log" 2>&1 || rc=$?
+  [ "$rc" -eq "$want_rc" ] || { echo "FAIL lists, $label: rc=$rc want $want_rc"; cat "$t4/log"; exit 1; }
+  [ "$(grep -o 'workflows/[^/]*/activate$' "$t4/calls" | cut -d/ -f2 | tr '\n' ' ')" = "$activated" ] || { echo "FAIL lists, $label: switched on the wrong ones"; cat "$t4/calls"; exit 1; }
+  python3 - "$t4/project/core/STATE/r.json" "$t4/project/data/s.json" "$t4/log" "$want_rc" "$core_only" "$here_only" <<'PY'
+import json, sys
+private, public, log = json.load(open(sys.argv[1])), open(sys.argv[2]).read(), open(sys.argv[3]).read()
+assert private['paused_lists'] == {'match': sys.argv[4] == '0', 'only_in_starfire_core': sys.argv[5].split(),
+                                   'only_in_never_activate': sys.argv[6].split()}, private['paused_lists']
+assert 'core222' not in public + log and 'both111' not in public + log and 'paused_lists' not in public
+PY
+  echo "PASS lists, $label"
+}
+printf '# note\nboth111  same\n' > "$t4/paused.txt"
+lists_run "same ids: run is clean, the unlisted one is switched on" 0 "" "" "core222 "
+printf 'both111  same\n\ncore222  paused there only\n' > "$t4/paused.txt"
+lists_run "one only in starfire-core: not switched on, run fails" 1 "core222" "" ""
+printf 'core222  paused there only\n' > "$t4/paused.txt"
+lists_run "different both ways: run fails and names both" 1 "core222" "both111" ""
+rm -f "$t4/paused.txt"
+lists_run "paused list missing: nothing is switched on, run fails" 1 "" "both111" ""
+grep -q 'config/deliberately-paused-workflows.txt$' "$repo/.github/workflows/n8n-activate.yml" \
+  && grep -q 'N8N_PAUSED_LIST: core/config/deliberately-paused-workflows.txt' "$repo/.github/workflows/n8n-activate.yml" \
+  || { echo "FAIL the job does not load starfire-core's paused list"; exit 1; }
+echo "PASS the job loads starfire-core's paused list"

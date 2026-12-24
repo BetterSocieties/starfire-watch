@@ -86,3 +86,7 @@ H1A5XUfq7ayyZwpP  after-work-cs-VIP-tier-automation-orchestrator. Held 2026-12-2
 RJDXVSNS6QPqtbbc  AW-Lapsed-Attendee-Reactivation. Held 2026-12-23 by the owner's order. Comes off only on the owner's own word.
 xHJNdDa92ZAiz6lI  AW-Sponsor-Cold-Outreach. Held 2026-12-23 by the owner's order. Comes off only on the owner's own word.
 lZTLyDjZREsV54Fz  AW-Press-Outreach. Held 2026-12-23 by the owner's order. Comes off only on the owner's own word.
+fCtSLeGHuALuVwCM  OJ-Nurture-Cadence. Held 2026-12-25 by the OpsJuice manager: it writes to prospects, and no prospect letter goes out before the owner's go. starfire-core has listed it as paused since 2026-09-10. It comes off this list only when that go is on record.
+RgCn4nj8xV9UhOU1  OJ-Positive-Reply-Nudge. Held 2026-12-25, same reason and same release as the line above.
+6FZyoxk8s7E2jEFG  OJ-Scorecard-Nurture. Held 2026-12-25, same reason and same release as the OJ-Nurture-Cadence line.
+ZJolXuRc2GonFbFH  OJ-Testimonial-Request (05). Held 2026-12-25, same reason and same release as the OJ-Nurture-Cadence line.

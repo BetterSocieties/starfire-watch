@@ -74,6 +74,25 @@ if [ -f "$NEVER_FILE" ]; then
     NEVER_IDS+=("$nid")
   done < "$NEVER_FILE"
 fi
+# starfire-core keeps its own list of workflows someone paused on purpose. An id on either list is
+# never switched on here, and the two lists have to name the same ids or the run fails.
+PAUSED_FILE="${N8N_PAUSED_LIST:-}"
+PAUSED_IDS=()
+lists_failed=0; hold_all=0
+: > "$tmp/paused-only.txt"; : > "$tmp/never-only.txt"
+if [ -n "$PAUSED_FILE" ]; then
+  while read -r nid _rest; do
+    case "$nid" in ''|\#*) continue ;; esac
+    PAUSED_IDS+=("$nid")
+  done < <(cat "$PAUSED_FILE" 2>/dev/null)
+  printf '%s\n' ${NEVER_IDS[@]+"${NEVER_IDS[@]}"} | sort -u > "$tmp/never-ids.txt"
+  printf '%s\n' ${PAUSED_IDS[@]+"${PAUSED_IDS[@]}"} | sort -u > "$tmp/paused-ids.txt"
+  comm -13 "$tmp/never-ids.txt" "$tmp/paused-ids.txt" | sed '/^$/d' > "$tmp/paused-only.txt"
+  comm -23 "$tmp/never-ids.txt" "$tmp/paused-ids.txt" | sed '/^$/d' > "$tmp/never-only.txt"
+  # With no readable paused list, nobody can say what is paused, so this run switches nothing on.
+  [ "${#PAUSED_IDS[@]}" -gt 0 ] || hold_all=1
+  if [ "$hold_all" -eq 1 ] || [ -s "$tmp/paused-only.txt" ] || [ -s "$tmp/never-only.txt" ]; then lists_failed=1; fi
+fi
 
 ok=0; already=0; fail=0; skipped=0; never=0; archived=0; total=0
 cred_fail=0; webhook_fail=0; other_fail=0; notrigger_fail=0
@@ -199,6 +218,15 @@ PY
       continue
     fi
     if [ "$active" = true ]; then already=$((already+1)); continue; fi
+    if [ "$hold_all" -eq 1 ] || grep -qxF -- "$id" "$tmp/paused-only.txt"; then
+      never=$((never+1))
+      python3 - "$skipped_detail" "$id" "$name" "$hold_all" <<'PY'
+import json, sys
+with open(sys.argv[1], 'a') as out:
+    out.write(json.dumps({'id': sys.argv[2], 'name': sys.argv[3], 'reason': 'policy: paused in starfire-core' if sys.argv[4] == '0' else 'policy: paused list unreadable'}) + '\n')
+PY
+      continue
+    fi
     is_skip=0
     for s in "${SKIP_IDS[@]}"; do [ "$id" = "$s" ] && { is_skip=1; break; }; done
     if [ "$is_skip" -eq 1 ]; then
@@ -368,15 +396,15 @@ PY
 done
 
 status=success
-if [ "$list_failed" -ne 0 ] || [ "$fail" -ne 0 ] || [ "$guard_failed" -ne 0 ]; then status=failure; fi
-python3 - "$PRIVATE_REPORT" "$PUBLIC_REPORT" "$failures" "$skipped_detail" "$corrections" "$guard_errors" "$RUN_ID" "$RUN_ATTEMPT" "$status" "$total" "$ok" "$already" "$fail" "$skipped" "$never" "$archived" "$cred_fail" "$webhook_fail" "$notrigger_fail" "$other_fail" "$guard_checked" "$guard_corrected" "$guard_failed" "$list_failed" "$list_failure_reason" "$guard_absent" "$activated_detail" "$deactivated_detail" 2>/dev/null <<'PY'
+if [ "$list_failed" -ne 0 ] || [ "$fail" -ne 0 ] || [ "$guard_failed" -ne 0 ] || [ "$lists_failed" -ne 0 ]; then status=failure; fi
+python3 - "$PRIVATE_REPORT" "$PUBLIC_REPORT" "$failures" "$skipped_detail" "$corrections" "$guard_errors" "$RUN_ID" "$RUN_ATTEMPT" "$status" "$total" "$ok" "$already" "$fail" "$skipped" "$never" "$archived" "$cred_fail" "$webhook_fail" "$notrigger_fail" "$other_fail" "$guard_checked" "$guard_corrected" "$guard_failed" "$list_failed" "$list_failure_reason" "$guard_absent" "$activated_detail" "$deactivated_detail" "$lists_failed" "$tmp/paused-only.txt" "$tmp/never-only.txt" 2>/dev/null <<'PY'
 import json, pathlib, sys
 from datetime import datetime, timezone
 
 (private_path, public_path, failures_path, skipped_path, corrections_path, guard_errors_path, run_id, run_attempt,
  status, total, activated, already, failed, skipped, never, archived, cred, webhook,
  no_trigger, other, checked, corrected, guard_failed, list_failed, list_reason, absent,
- activated_path, deactivated_path) = sys.argv[1:]
+ activated_path, deactivated_path, lists_failed, paused_only_path, never_only_path) = sys.argv[1:]
 def rows(path):
     return [json.loads(line) for line in pathlib.Path(path).read_text().splitlines() if line]
 summary = {
@@ -401,6 +429,9 @@ private = dict(summary, failures=rows(failures_path), skipped_detail=rows(skippe
                activated_detail=rows(activated_path), deactivated_detail=rows(deactivated_path),
                never_activate_guard=dict(summary['never_activate_guard'], corrections=rows(corrections_path),
                                          errors=rows(guard_errors_path)),
+               paused_lists={'match': lists_failed == '0',
+                             'only_in_starfire_core': pathlib.Path(paused_only_path).read_text().split(),
+                             'only_in_never_activate': pathlib.Path(never_only_path).read_text().split()},
                list_failure_reason=list_reason if list_failed != '0' else None)
 pathlib.Path(private_path).write_text(json.dumps(private, indent=2) + '\n')
 pathlib.Path(public_path).write_text(json.dumps(summary, indent=2) + '\n')
@@ -412,5 +443,6 @@ if [ "$report_rc" -ne 0 ]; then
 fi
 echo "ACTIVATE RESULT: status=$status newly_activated=$ok already_active=$already failed=$fail skipped=$skipped never_activate_policy=$never archived=$archived total=$total"
 echo "FAILURE BUCKETS: missing-cred=$cred_fail no-trigger=$notrigger_fail webhook-collision=$webhook_fail other=$other_fail"
+echo "PAUSED LISTS: match=$([ "$lists_failed" -eq 0 ] && echo yes || echo no) only_in_starfire_core=$(wc -l < "$tmp/paused-only.txt" | tr -d ' ') only_in_never_activate=$(wc -l < "$tmp/never-only.txt" | tr -d ' ')"
 echo "NEVER-ACTIVATE GUARD: checked=$guard_checked corrected=$guard_corrected failed=$guard_failed absent=$guard_absent"
 [ "$status" = success ]

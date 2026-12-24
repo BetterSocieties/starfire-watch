@@ -48,6 +48,7 @@ jobs:
           fetch-depth: 0
           sparse-checkout: |
             config/n8n-cloud-url
+            config/deliberately-paused-workflows.txt
             STATE/n8n-activate-report.json
             scripts/push-to-main.sh
           sparse-checkout-cone-mode: false
@@ -56,6 +57,7 @@ jobs:
         env:
           N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
           N8N_PRIVATE_REPORT: core/STATE/n8n-activate-report.json
+          N8N_PAUSED_LIST: core/config/deliberately-paused-workflows.txt
         run: |
           export N8N_URL="$(cat core/config/n8n-cloud-url)"
           bash scripts/n8n-activate.sh
