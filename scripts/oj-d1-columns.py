@@ -10,11 +10,16 @@ from pathlib import Path
 COLUMNS = {"monthly_reports": ("summary_text", "sent_at", "resend_id"), "client_health": ("outreach_draft",)}
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the key to another address, and that address's answer would pass as the database's."""
+    def redirect_request(self, *a, **k): return None
+
+
 def layout(url, token, table):
     """{column: row of the layout}. The only text ever sent is this one question."""
     req = urllib.request.Request(url, method="POST", data=json.dumps({"sql": f"PRAGMA table_info({table})"}).encode(),
                                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "User-Agent": "starfire-watch-read/1.0"})
-    with urllib.request.urlopen(req, timeout=40) as r: body = json.loads(r.read())
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=40) as r: body = json.loads(r.read())
     return {c["name"]: c for c in body["result"][0]["results"]}
 
 

@@ -36,6 +36,11 @@ WF = {
         dict(node("Look", "gmail", operation="getAll", filters={"labelIds": ["SENT"], "q": "SENTINEL_FILTER"}), credentials={"gmailOAuth2": {"name": "Our Gmail"}}),
         node("Send", "gmail", sendTo="dana@example.com"), node("Old", "emailReadImap", off=True, mailbox="Spam"),
         node("Letter", "code", jsCode="const m = {from: 'Our Name <Info@OpsJuice.com>', to: 'x'}; const y = {from: 'dana@example.com'};")]},
+    "box2": {"name": "Sync for dana@example.com", "active": True, "nodes": [
+        dict(node("Check dana@example.com", "emailReadImap", mailbox="from-dana@example.com"), credentials={"imap": {"name": "Gmail dana@example.com"}}),
+        dict(node("Ours", "emailReadImap", mailbox="={{ 'SENTINEL_FILTER' }}"), credentials={"imap": {"name": "info@opsjuice.com"}}),
+        dict(node("Look", "gmail", operation="getAll", filters={"labelIds": ["dana@example.com", "+1 602 555 0147"]}), credentials={"gmailOAuth2": {"name": "Our Gmail"}}),
+        node("Letter", "code", jsCode="const m = {from: 'x@opsjuice.com.example.com'};")]},
     "hook1": {"name": "Hook", "active": True, "nodes": [node("In", "webhook", path="oj-scorecard-nurture")]},
 }
 
@@ -147,10 +152,18 @@ class Read(unittest.TestCase):
 
     def test_the_mailbox_is_named_and_nothing_else_of_it(self):
         m = self.r["OJ-SENDING-MAILBOX"]
-        self.assertEqual([(x["id"], x["found"]) for x in m["workflows_on_that_read_mail"]], [("box1", [
+        self.assertEqual([(x["id"], x["found"]) for x in m["workflows_on_that_read_mail"] if x["id"] == "box1"], [("box1", [
             {"step": "Check", "login_name": ["Our inbox"], "folder": "INBOX", "labels": None},
             {"step": "Look", "login_name": ["Our Gmail"], "folder": None, "labels": ["SENT"]}])])
         self.assertEqual([(x["id"], x["found"]) for x in m["workflows_on_with_our_address_in_from"]], [("box1", ["info@opsjuice.com"])])
+
+    def test_no_one_elses_address_or_number_is_in_the_mailbox_answer(self):
+        got = [x for x in self.r["OJ-SENDING-MAILBOX"]["workflows_on_that_read_mail"] if x["id"] == "box2"]
+        self.assertEqual([(x["name"], x["found"]) for x in got], [("Sync for [address]", [
+            {"step": "Check [address]", "login_name": ["Gmail [address]"], "folder": "[address]", "labels": None},
+            {"step": "Ours", "login_name": ["info@opsjuice.com"], "folder": "[worked out as it runs]", "labels": None},
+            {"step": "Look", "login_name": ["Our Gmail"], "folder": None, "labels": ["[address]", "[number]"]}])])
+        self.assertNotIn("example.com\"", json.dumps([v for k, v in self.r.items() if k == "OJ-SENDING-MAILBOX"]))
 
     def test_every_listed_workflow_is_named_on_or_off(self):
         got = {x["id"]: (x["found"], x.get("on"), x["lists"]) for x in self.r["WORKFLOWS-THAT-HAVE-TO-STAY-OFF"]}

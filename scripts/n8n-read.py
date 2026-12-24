@@ -26,7 +26,7 @@ MAILERS = ("hmPe3xreM9DrSWNA", "3pcsKsjQIGSwlpJo", "J3IloUaJgbH6wodE")
 MAILERS_SINCE = "2026-12-23T11:53:00Z"   # when the pod's copies came back on, Dec 23, 18:53 Bangkok
 TABLES = ("monthly_reports", "client_health")
 TABLE_ADDRESS = re.compile(r"https?://([\w.-]+)/[^\s\"'`\\]*?\b(" + "|".join(TABLES) + r")\b")
-OUR_FROM = re.compile(r"\bfrom\w*[\"']?\s*[:=]\s*[\"'`][^\"'`\n@]{0,60}?([\w.+-]+@(?:get)?opsjuice\.com)\b", re.I)
+OUR_FROM = re.compile(r"\bfrom\w*[\"']?\s*[:=]\s*[\"'`][^\"'`\n@]{0,60}?([\w.+-]+@(?:get)?opsjuice\.com)\b(?![.-]\w)", re.I)
 PATHS = ("retell-call-ended", "oj-scorecard-nurture")
 OLD_TERMS = re.compile(r"build fee|setup fee|refund|money[- ]back|guarantee|credited|\$3,000", re.I)
 
@@ -83,6 +83,23 @@ def old_lines(nodes, cap=20):
     return out[:cap]
 
 
+def only_ours(v):
+    """The same value with every address that isn't at our own domains cut out of its text."""
+    if isinstance(v, dict): return {k: only_ours(x) for k, x in v.items()}
+    if isinstance(v, list): return [only_ours(x) for x in v]
+    if not isinstance(v, str): return v
+    return re.sub(r"[\w.+%-]+@[\w-]+(?:\.[\w-]+)+", lambda m: m[0] if re.search(r"@(?:get)?opsjuice\.com$", m[0], re.I) else "[address]", v)
+
+
+def plain(v):
+    """A login's, folder's or label's name when it's plain words. Never a phone number, a long code, or a value n8n works out as it runs."""
+    if v is None: return None
+    if isinstance(v, list): return [plain(x) for x in v]
+    if not isinstance(v, str): return "[not plain text]"
+    if v.startswith("=") or "{{" in v: return "[worked out as it runs]"
+    return re.sub(r"\+?\d[\d ().-]{7,}\d", "[number]", re.sub(r"[A-Za-z0-9_\-]{24,}", "[code]", only_ours(v)))
+
+
 def table_steps(w):
     """The running steps that name one of the two tables, and the host each talks to. The address itself is never kept."""
     out = []
@@ -96,8 +113,8 @@ def table_steps(w):
 
 def mail_readers(w):
     """Names only: the login's name in n8n and the folder or labels a step reads. No key, no filter text, no mail."""
-    return [{"step": n.get("name"), "login_name": sorted(re.sub(r"[A-Za-z0-9_\-]{24,}", "[code]", str(c.get("name"))) for c in (n.get("credentials") or {}).values()),
-             "folder": p.get("mailbox"), "labels": (p.get("filters") or {}).get("labelIds")}
+    return [{"step": n.get("name"), "login_name": sorted(str(plain(c.get("name"))) for c in (n.get("credentials") or {}).values()),
+             "folder": plain(p.get("mailbox")), "labels": plain((p.get("filters") or {}).get("labelIds"))}
             for n in running_nodes(w) for p in [n.get("parameters") or {}]
             if not n.get("disabled") and ((n.get("type") or "").endswith((".emailReadImap", ".gmailTrigger"))
                                           or (n.get("type") or "").endswith(".gmail") and p.get("operation") in ("get", "getAll"))]   # with no operation, a Gmail step sends
@@ -265,7 +282,7 @@ def main():
     }
     report["reads"] = {"worked": pod.ok, "failed": pod.failed}
     out = Path(os.environ["N8N_READ_REPORT"]); out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    out.write_text(json.dumps(only_ours(report), indent=2, ensure_ascii=False) + "\n")
     print(f"N8N READ: worked={pod.ok} failed={pod.failed}")
     return 1 if list_error or pod.failed > sum(1 for v in cache.values() if v[1] == "http_404") else 0
 

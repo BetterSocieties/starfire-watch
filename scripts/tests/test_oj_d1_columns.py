@@ -17,10 +17,15 @@ LAYOUT = {"monthly_reports": [col("id", 1, pk=1), col("summary_text"), col("sent
 class Stub(BaseHTTPRequestHandler):
     asked, mode = [], ""
     def log_message(self, *a): pass
+    def do_GET(self):   # only a followed redirect gets here
+        self.asked.append((self.path, "GET", self.headers["Authorization"])); self.send_response(200); self.end_headers()
+        self.wfile.write(json.dumps({"result": [{"results": LAYOUT["monthly_reports"]}]}).encode())
     def do_POST(self):
         sql = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["sql"]
         self.asked.append((self.path, sql, self.headers["Authorization"]))
         table = sql[len("PRAGMA table_info("):-1]
+        if self.mode == "moved":
+            self.send_response(302); self.send_header("Location", "/elsewhere"); self.end_headers(); return
         code = 403 if self.mode == "denied" and table == "client_health" else 200
         rows = [] if self.mode == "gone" else LAYOUT[table]
         self.send_response(code); self.end_headers()
@@ -59,6 +64,10 @@ class Columns(unittest.TestCase):
         self.assertNotIn("SENTINEL_", raw + log)
         rc, _, raw, _ = run("gone")
         self.assertEqual((rc, self.answers(raw)["resend_id"]), (1, (None, None, None, "no such table")))
+
+    def test_a_redirect_is_never_followed(self):
+        rc, _, raw, asked = run("moved")
+        self.assertEqual((rc, [a[1] for a in asked], self.answers(raw)["summary_text"]), (1, ["PRAGMA table_info(monthly_reports)", "PRAGMA table_info(client_health)"], (None, None, None, "http_302")))
 
     def test_an_older_runs_answers_never_pass_as_todays(self):
         r = json.loads(run("older report")[2])
