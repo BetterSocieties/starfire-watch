@@ -1,0 +1,179 @@
+# Puts the hold on the OpsJuice agreement route live: deploys the Worker opsjuice-ops-msa-generator
+# from one pinned starfire-core commit, so /api/generate-msa answers 503 agreement_on_hold.
+# It runs once, on the push to main that changes this file, and never again on its own: no timer,
+# no pull request trigger, no manual start, no retry and no automatic rollback.
+# The pins below are the commit and the two file hashes the judge passed. Live text moves only by a
+# new PR that changes these pins, after the judge's pass and Adrien's yes.
+name: core-oj-agreement-hold-deploy
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/core-oj-agreement-hold-deploy.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-oj-agreement-hold-deploy
+  cancel-in-progress: false
+
+env:
+  CORE_COMMIT: ""  # PR 8019's merge commit on starfire-core main; filled in after that merge
+  WORKER_BLOB: d4932162aea9f7fd4bcbb01a9c9a5228ab1fb1bf
+  MSA_TEXT_BLOB: 75084d0359cf555b94332eafd8105f1aa59214ab
+  WORKER_DIR: cf-workers/opsjuice-ops-msa-generator
+  READ_UUID: 00000000-0000-4000-8000-000000000000
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      STARFIRE_VAULT_URL: https://starfire-vault.dark-wildflower-46d6.workers.dev
+      STARFIRE_VAULT_BEARER: ${{ secrets.VAULT_BEARER }}
+    steps:
+      - name: start
+        run: echo "STARTED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - name: pin is set
+        id: pin_set
+        run: |
+          [[ "$CORE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::CORE_COMMIT is not a full commit hash"; exit 1; }
+      - name: checkout pinned starfire-core
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          repository: BetterSocieties/starfire-core
+          token: ${{ secrets.GH_PAT }}
+          ref: ${{ env.CORE_COMMIT }}
+          path: core
+          fetch-depth: 1
+      - name: token reads the Worker
+        id: token
+        run: |
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            exec python3 scripts/oj-agreement-worker-settings.py check
+          '
+      - name: code is the passed hold
+        id: pins
+        run: |
+          [ "$(git -C core rev-parse HEAD)" = "$CORE_COMMIT" ] || { echo "::error::checked out commit differs from the pin"; exit 1; }
+          [ "$(git -C core rev-parse HEAD:$WORKER_DIR/worker.js)" = "$WORKER_BLOB" ] || { echo "::error::worker.js differs from the passed hash"; exit 1; }
+          [ "$(git -C core rev-parse HEAD:$WORKER_DIR/msa-text.js)" = "$MSA_TEXT_BLOB" ] || { echo "::error::msa-text.js differs from the passed hash"; exit 1; }
+          echo "commit and both files match the pins"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: hold test
+        id: test
+        working-directory: core/${{ env.WORKER_DIR }}
+        run: |
+          rc=0
+          node --test test/hold.test.mjs > "$RUNNER_TEMP/test.log" 2>&1 || rc=$?
+          grep -E '^ℹ (tests|pass|fail) [0-9]+$' "$RUNNER_TEMP/test.log" || true
+          exit $rc
+      - name: settings before
+        id: before
+        run: |
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            exec python3 scripts/oj-agreement-worker-settings.py snapshot "$RUNNER_TEMP/before.json"
+          '
+      - name: deploy
+        id: deploy
+        run: |
+          rc=0
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            cd "core/$WORKER_DIR"
+            exec npx --yes wrangler@4.160.1 deploy --keep-vars > "$RUNNER_TEMP/deploy.log" 2>&1
+          ' || rc=$?
+          # a count only: the deploy log stays on the runner
+          echo "deploy: rc=$rc error_lines=$(grep -c -E '\[ERROR\]|^✘' "$RUNNER_TEMP/deploy.log" || true)"
+          exit $rc
+      - name: settings after
+        id: after
+        run: |
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            exec python3 scripts/oj-agreement-worker-settings.py snapshot "$RUNNER_TEMP/after.json"
+          '
+          python3 scripts/oj-agreement-worker-settings.py same "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
+      - name: read back
+        id: readback
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.error, urllib.request
+          u = os.environ["READ_UUID"]
+          out, ok = {}, True
+          for name, url in (("workers_dev", "https://opsjuice-ops-msa-generator.dark-wildflower-46d6.workers.dev/api/generate-msa"),
+                            ("opsjuice_com", "https://opsjuice.com/api/generate-msa")):
+              try:
+                  with urllib.request.urlopen(f"{url}?client_id={u}", timeout=20) as r:
+                      code, body = r.status, r.read(2048)
+              except urllib.error.HTTPError as e:
+                  code, body = e.code, e.read(2048)
+              except Exception:
+                  code, body = 0, b""
+              try:
+                  err = json.loads(body).get("error")
+              except Exception:
+                  err = None
+              err = err if err == "agreement_on_hold" else "other"
+              out[name] = {"status": code, "error": err}
+              print(f"{name}: {code} {err}")
+              ok = ok and code == 503 and err == "agreement_on_hold"
+          json.dump(out, open(os.path.join(os.environ["RUNNER_TEMP"], "readback.json"), "w"))
+          sys.exit(0 if ok else 1)
+          PY
+      - name: checkout starfire-core main for the report
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: actions/checkout@v4
+        with:
+          repository: BetterSocieties/starfire-core
+          ref: main
+          token: ${{ secrets.GH_PAT }}
+          path: core-main
+          fetch-depth: 0
+          sparse-checkout: |
+            STATE/oj-agreement-worker-report.json
+            scripts/push-to-main.sh
+          sparse-checkout-cone-mode: false
+      - name: report
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          OUTCOMES: ${{ toJSON(steps) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, time
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          steps = json.loads(os.environ["OUTCOMES"])
+          order = ["pin_set", "checkout", "token", "pins", "test", "before", "deploy", "after", "readback"]
+          failed = next((s for s in order if steps.get(s, {}).get("outcome") != "success"), None)
+          def load(n):
+              p = tmp / n
+              return json.loads(p.read_text()) if p.exists() else None
+          before, after = load("before.json"), load("after.json")
+          report = {
+              "commit": os.environ["CORE_COMMIT"],
+              "worker_js_blob": os.environ["WORKER_BLOB"],
+              "msa_text_js_blob": os.environ["MSA_TEXT_BLOB"],
+              "previous_version_id": (before or {}).get("active_version_id"),
+              "version_id": (after or {}).get("active_version_id"),
+              "readback": load("readback.json"),
+              "result": "done" if failed is None else "failed",
+              "failed_step": failed,
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "started_utc": os.environ["STARTED_UTC"],
+              "ended_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+          }
+          pathlib.Path("core-main/STATE").mkdir(exist_ok=True)
+          pathlib.Path("core-main/STATE/oj-agreement-worker-report.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(f"result={report['result']} failed_step={failed}")
+          PY
+          git -C core-main config user.name starfire-watch
+          git -C core-main config user.email actions@users.noreply.github.com
+          git -C core-main add STATE/oj-agreement-worker-report.json
+          git -C core-main commit -q -m "OJ agreement hold deploy report $GITHUB_RUN_ID"
+          (cd core-main && bash scripts/push-to-main.sh >/dev/null 2>&1) || { echo "report push failed" >&2; exit 1; }
