@@ -74,14 +74,35 @@ def test_live_refuses_when_the_module_is_missing():
 def test_snapshot_keeps_names_and_drops_values():
     os.environ["CLOUDFLARE_API_TOKEN"] = "t"
     snap = r.snapshot(opener(ANSWERS))
-    assert snap == {"bindings": [["MODE", "plain_text"], ["OJ_DB", "d1"]], "secrets": ["OJ_SUPABASE_SERVICE_KEY"],
+    assert snap == {"bindings": [["MODE", "plain_text"], ["OJ_DB", "d1", "db-id"]], "secrets": ["OJ_SUPABASE_SERVICE_KEY"],
                     "workers_dev": True, "domains": [], "active_version_id": "v-1"}
-    assert "a-value-never-kept" not in json.dumps(snap) and "db-id" not in json.dumps(snap)
+    assert "a-value-never-kept" not in json.dumps(snap)
+
+
+def test_database_id_must_match_wrangler_toml_and_stay_the_same(tmp_path, capsys):
+    toml = tmp_path / "wrangler.toml"
+    toml.write_text('name = "w"\n[[d1_databases]]\nbinding = "OJ_DB"\ndatabase_name = "oj-core"\ndatabase_id = "db-id"\n')
+    snap = {"bindings": [["MODE", "plain_text"], ["OJ_DB", "d1", "db-id"]], "secrets": [], "workers_dev": True,
+            "domains": [], "active_version_id": "v-1"}
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(snap))
+    assert r.main(["db", str(a), str(toml)]) == 0
+    # same name and type, another database: the deploy must not start, and "same" must catch it after one
+    b.write_text(json.dumps(dict(snap, bindings=[["MODE", "plain_text"], ["OJ_DB", "d1", "other-db"]])))
+    assert r.main(["db", str(b), str(toml)]) == 1
+    assert r.main(["same", str(a), str(b)]) == 1
+    # a live Worker without the binding, or a binding wrangler.toml doesn't name, also stops it
+    b.write_text(json.dumps(dict(snap, bindings=[["MODE", "plain_text"]])))
+    assert r.main(["db", str(b), str(toml)]) == 1
+    b.write_text(json.dumps(dict(snap, bindings=[["OJ_DB", "d1", "db-id"], ["X_DB", "d1", "x"]])))
+    assert r.main(["db", str(b), str(toml)]) == 1
+    out = capsys.readouterr().out
+    assert "other-db" not in out and "OJ_DB" in out
 
 
 def test_same_compares_names_not_version(tmp_path):
     a, b = tmp_path / "a.json", tmp_path / "b.json"
-    snap = {"bindings": [["OJ_DB", "d1"]], "secrets": ["X"], "workers_dev": True, "domains": [], "active_version_id": "v-1"}
+    snap = {"bindings": [["OJ_DB", "d1", "db-id"]], "secrets": ["X"], "workers_dev": True, "domains": [], "active_version_id": "v-1"}
     a.write_text(json.dumps(snap))
     b.write_text(json.dumps(dict(snap, active_version_id="v-2")))
     assert r.main(["same", str(a), str(b)]) == 0

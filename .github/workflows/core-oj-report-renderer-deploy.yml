@@ -91,6 +91,8 @@ jobs:
             export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
             exec python3 scripts/oj-renderer-worker.py snapshot "$RUNNER_TEMP/before.json"
           '
+          # the page must still read oj-core: a live database id other than wrangler.toml's stops here, before the deploy
+          python3 scripts/oj-renderer-worker.py db "$RUNNER_TEMP/before.json" "core/$WORKER_DIR/wrangler.toml"
       - name: deploy
         id: deploy
         run: |

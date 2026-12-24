@@ -8,8 +8,9 @@ never prints the live script, only its git blob hash and length.
   check [REACH.json]       the token can read this Worker's settings (exit 0) or not (exit 1); also
                            records, as counts only, whether it lists or reads any other Worker
   live OUT.json            git blob hash and byte length of the live worker.js module
-  snapshot OUT.json        binding names and types, secret names, workers.dev on or off, custom
+  snapshot OUT.json        binding names and types (a D1 binding with its database id), secret names, workers.dev on or off, custom
                            domain names and the active version id; prints counts and a hash of the names
+  db SNAP.json WRANGLER.toml  exit 0 when every D1 binding names the database id wrangler.toml names
   same BEFORE.json AFTER.json   exit 0 when names, types, secrets, workers.dev and domains match
 
 Environment: CLOUDFLARE_API_TOKEN. The account and Worker are fixed below on purpose.
@@ -20,6 +21,7 @@ import hashlib
 import json
 import os
 import sys
+import tomllib
 import urllib.error
 import urllib.request
 
@@ -73,7 +75,9 @@ def live(opener=None):
 
 def snapshot(opener=None):
     settings = get("/settings", opener) or {}
-    bindings = sorted((str(b.get("name")), str(b.get("type"))) for b in settings.get("bindings") or [])
+    # a D1 binding keeps its database id: the name and type alone can't show the page still reads oj-core
+    bindings = sorted((str(b.get("name")), str(b.get("type"))) + ((str(b.get("id")),) if b.get("type") == "d1" else ())
+                      for b in settings.get("bindings") or [])
     secrets = sorted(str(s.get("name")) for s in get("/secrets", opener) or [])
     subdomain = get("/subdomain", opener) or {}
     domains = sorted(str(d.get("hostname")) for d in get(f"/domains?service={SCRIPT}", opener, ROOT) or [])
@@ -108,6 +112,14 @@ def reach_of_key(opener=None):
     return {"listed": None if listed is None else len(listed), "reads_other": reads_other}
 
 
+def db_ids_match(s, toml_path):
+    """Every D1 binding on the live Worker names the database wrangler.toml names for it, and the other way round."""
+    with open(toml_path, "rb") as f:
+        want = {d.get("binding"): d.get("database_id") for d in tomllib.load(f).get("d1_databases") or []}
+    have = {b[0]: b[2] for b in s["bindings"] if b[1] == "d1" and len(b) == 3}
+    return sorted(n for n in set(want) | set(have) if want.get(n) != have.get(n))
+
+
 def names_hash(s):
     key = json.dumps([s["bindings"], s["secrets"], s["workers_dev"], s["domains"]], sort_keys=True)
     return hashlib.sha256(key.encode()).hexdigest()[:12]
@@ -134,10 +146,14 @@ def main(argv):
         with open(argv[1], "w") as f:
             json.dump(s, f, sort_keys=True)
         print(f"bindings={len(s['bindings'])} secrets={len(s['secrets'])} workers_dev={s['workers_dev']} domains={len(s['domains'])} names_hash={names_hash(s)}")
-        if any(t not in KEPT_TYPES for _, t in s["bindings"]):
+        if any(b[1] not in KEPT_TYPES for b in s["bindings"]):
             print("a binding type the deploy would drop is present")
             return 1
         return 0
+    if len(argv) == 3 and argv[0] == "db":
+        bad = db_ids_match(json.load(open(argv[1])), argv[2])
+        print("database ids match wrangler.toml" if not bad else "database id differs from wrangler.toml for: " + ", ".join(bad))
+        return 0 if not bad else 1
     if len(argv) == 3 and argv[0] == "same":
         a, b = (json.load(open(p)) for p in argv[1:])
         diff = [k for k in ("bindings", "secrets", "workers_dev", "domains") if a.get(k) != b.get(k)]
