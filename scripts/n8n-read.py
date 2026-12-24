@@ -26,6 +26,9 @@ MAILERS = ("hmPe3xreM9DrSWNA", "3pcsKsjQIGSwlpJo", "J3IloUaJgbH6wodE")
 MAILERS_SINCE = "2026-12-23T11:53:00Z"   # when the pod's copies came back on, Dec 23, 18:53 Bangkok
 PATHS = ("retell-call-ended", "oj-scorecard-nurture")
 OLD_TERMS = re.compile(r"build fee|setup fee|refund|money[- ]back|guarantee|credited|\$3,000", re.I)
+PRICE = ("dC3YOgt4DmM4n6cP", "bHB4yRtnwFzKoOxr")   # OJ-Assessment-Engine, OJ-Retainer-Proposal-v4
+# The same words, plus the renderer's old build price and a split payment. A code step's .split( is not a price.
+PRICE_TERMS = re.compile(OLD_TERMS.pattern + r"|\$2,750|(?<![.\w])split\b(?!\s*\()", re.I)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -67,17 +70,29 @@ def redact(s):
     return re.sub(r"[A-Za-z0-9_\-]{24,}", "[code]", s)
 
 
-def old_lines(nodes, cap=20):
+def old_lines(nodes, cap=20, terms=OLD_TERMS):
     """Sentences in the letters that name an old fee or promise money back."""
     out = []
     for n in nodes:
         t = json.dumps(n.get("parameters") or {}, ensure_ascii=False).replace("\\n", " ").replace('\\"', '"')
         t = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", t)))
-        for m in OLD_TERMS.finditer(t):
+        for m in terms.finditer(t):
             a = max(t.rfind(". ", 0, m.start()) + 2, m.start() - 140, 0); b = t.find(". ", m.end())
             line = {"step": n.get("name"), "line": redact(t[a: min(b + 1 if b >= 0 else len(t), m.end() + 140)].strip())}
             if line not in out: out.append(line)
     return out[:cap]
+
+
+def price_read(i, w, why):
+    """One of the two report workflows: on or off as n8n says it, which version was read, and its old price lines.
+    A read that failed is "couldn't read", never a clean answer."""
+    if why: return {"id": i, "on": "not known", "version_read": None, "old_price_wording": "couldn't read", "why": why}
+    v = w.get("activeVersion")
+    published = isinstance(v, dict) and bool(v.get("nodes"))
+    on = w.get("active")
+    lines = old_lines(running_nodes(w), cap=40, terms=PRICE_TERMS)
+    return {"id": i, "name": w.get("name"), "on": on if isinstance(on, bool) else "not known",
+            "version_read": "published" if published else "saved", "old_price_wording": lines or "read, nothing found"}
 
 
 def schedule(w):
@@ -222,6 +237,8 @@ def main():
             "not_answered": "whether a name's Worker is deployed: n8n can't show that"},
         "OJ-FOLLOWUP-EMAIL-READ": {"letters": dict(basic(LETTERS), old_fee_or_money_back_lines=(old_lines(running_nodes(letters)) or "none") if letters else "not read"),
             "quote_and_prepay": [basic(i) for i in QUOTES], "not_answered": "read 2, the playbook copy on fleet-server"},
+        "OJ-N8N-OLD-PRICE-READ": {"workflows": [dict({"id": i, "on": "not known", "old_price_wording": "couldn't read"}, **safe(lambda k: price_read(k, *wf(k)), i)) for i in PRICE],
+            "words": PRICE_TERMS.pattern, "not_answered": "the follow-up letters, J3gQgu1QffAAaLrA: OJ-FOLLOWUP-EMAIL-READ reads them"},
         "OJ-PR7666-POD-READBACK": {"webhooks": by_path, "not_answered": "which receiver version is live: that's Cloudflare's to show"},
     }
     report["reads"] = {"worked": pod.ok, "failed": pod.failed}
