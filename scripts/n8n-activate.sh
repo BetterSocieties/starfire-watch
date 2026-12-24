@@ -279,7 +279,12 @@ except (ValueError, AttributeError):
     print('')
 PY
 )
-  if [ "$(switch_state "$tmp/guard-get.json" "$id")" = on ]; then
+  state=$(switch_state "$tmp/guard-get.json" "$id")
+  # A read that doesn't say on or off is not a clean read.
+  if [ "$state" = unknown ]; then
+    guard_failed=$((guard_failed+1)); record_guard_error "$id" state unknown; continue
+  fi
+  if [ "$state" = on ]; then
     code=$(request "$tmp/deactivate.json" -X POST "$API/workflows/$id/deactivate")
     if [ "$code" != 200 ]; then
       guard_failed=$((guard_failed+1)); record_guard_error "$id" deactivate "$code"

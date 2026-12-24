@@ -11,8 +11,15 @@ Pushes to main run only the offline regression job. Scheduled and explicit
 manual runs retain the production activation job. This keeps a source merge
 from activating workflows as a side effect.
 
-The script exits nonzero if listing, activation, or the never-activate guard
-fails. The guard first switches off any listed workflow that is on, with its own
+starfire-core keeps its own list of paused workflows
+(`config/deliberately-paused-workflows.txt`). The job reads both lists. An ID on either
+one is never switched on, and a difference between them fails the run. The private
+report names the differing IDs under `paused_lists`; the public log has the counts. If
+starfire-core's list can't be read, the run switches nothing on and fails. A change to one
+list needs the same change in the other repository.
+
+The script exits nonzero if listing, activation, the never-activate guard, or the list
+comparison fails. The guard first switches off any listed workflow that is on, with its own
 `/deactivate` call and a read-back, and only then disables its automatic triggers.
 Switching off removes the workflow's webhook and stops its schedule or polling, so
 nothing new starts. The private report names each workflow the run switched on

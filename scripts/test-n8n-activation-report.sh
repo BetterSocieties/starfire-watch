@@ -82,8 +82,8 @@ case "$url:$method" in
       body='{"id":"held123","name":"SENTINEL_HELD_NAME","nodes":[{"id":"trigger123","name":"SENTINEL_NODE_NAME","type":"n8n-nodes-base.webhook","disabled":false}],"connections":{},"settings":{},"staticData":{}}'
       if [ "$CASE_NAME" = guard_missing_identity ]; then body='{"id":"held123","name":"SENTINEL_HELD_NAME","nodes":[{"name":"SENTINEL_NODE_NAME","type":"n8n-nodes-base.webhook","disabled":false}],"connections":{},"settings":{},"staticData":{}}'; fi
       if [ "$CASE_NAME" = guard_no_drift ]; then body='{"id":"held123","name":"SENTINEL_HELD_NAME","nodes":[{"id":"trigger123","name":"SENTINEL_NODE_NAME","type":"n8n-nodes-base.webhook","disabled":true}],"connections":{},"settings":{},"staticData":{}}'; fi
-      if [[ "$CASE_NAME" == switch_off* ]]; then
-        on=true
+      if [ "$CASE_NAME" != guard_no_state ]; then
+        on=false; if [[ "$CASE_NAME" == switch_off* ]]; then on=true; fi
         if [ "$CASE_NAME" = switch_off ] && grep -qF '/workflows/held123/deactivate' "$STUB_LOG"; then on=false; fi
         body="${body/\{/{\"active\":$on,}"
       fi
@@ -168,6 +168,9 @@ elif scenario in ('switch_off_fail', 'switch_off_unverified'):
     assert public['status'] == 'failure' and public['never_activate_guard']['failed'] == 1
     stage, code = ('deactivate', '403') if scenario == 'switch_off_fail' else ('deactivate-verify', 'still_on')
     assert private['never_activate_guard']['errors'] == [{'id': 'held123', 'name': 'SENTINEL_HELD_NAME', 'stage': stage, 'http_code': code}]
+elif scenario == 'guard_no_state':
+    assert public['status'] == 'failure' and public['never_activate_guard']['failed'] == 1
+    assert private['never_activate_guard']['errors'] == [{'id': 'held123', 'name': 'SENTINEL_HELD_NAME', 'stage': 'state', 'http_code': 'unknown'}]
 elif scenario == 'mixed':
     assert public['status'] == 'failure' and public['failed'] == 1
     assert private['failures'][0]['id'] == 'bad123'
@@ -212,6 +215,7 @@ run_case guard_no_drift 0
 run_case switch_off 0
 run_case switch_off_fail 1
 run_case switch_off_unverified 1
+run_case guard_no_state 1
 
 # Extract and execute the publish step from the actual workflow, with local git only.
 python3 - "$repo/.github/workflows/n8n-activate.yml" "$test_root/publish.sh" <<'PY'
@@ -435,4 +439,4 @@ rc=0
 ) > "$test_root/log" 2>&1 || rc=$?
 [ "$rc" -eq 0 ] || { echo 'mutation did not restore false success'; exit 1; }
 [ ! -e "$NO_RG_MARKER" ] || { echo 'test invoked unavailable rg'; exit 1; }
-echo 'PASS: 17 offline entrypoint scenarios, private/public publish, private push failure, stale/missing/prior-attempt publication, write failures, false-success mutation, no-rg fixture'
+echo 'PASS: 18 offline entrypoint scenarios, private/public publish, private push failure, stale/missing/prior-attempt publication, write failures, false-success mutation, no-rg fixture'
