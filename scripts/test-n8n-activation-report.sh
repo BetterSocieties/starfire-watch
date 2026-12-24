@@ -167,7 +167,7 @@ elif scenario == 'switch_off':
 elif scenario in ('switch_off_fail', 'switch_off_unverified'):
     assert public['status'] == 'failure' and public['never_activate_guard']['failed'] == 1
     stage, code = ('deactivate', '403') if scenario == 'switch_off_fail' else ('deactivate-verify', 'still_on')
-    assert private['never_activate_guard']['errors'] == [{'id': 'held123', 'stage': stage, 'http_code': code}]
+    assert private['never_activate_guard']['errors'] == [{'id': 'held123', 'name': 'SENTINEL_HELD_NAME', 'stage': stage, 'http_code': code}]
 elif scenario == 'mixed':
     assert public['status'] == 'failure' and public['failed'] == 1
     assert private['failures'][0]['id'] == 'bad123'
@@ -180,18 +180,18 @@ elif scenario == 'guard_put_fail':
     assert public['status'] == 'failure' and public['never_activate_guard']['corrected'] == 0
     assert public['never_activate_guard']['failed'] == 1
     assert private['never_activate_guard']['corrections'][0]['corrected'] is False
-    assert private['never_activate_guard']['errors'][0] == {'id': 'held123', 'stage': 'put', 'http_code': '500'}
+    assert private['never_activate_guard']['errors'][0] == {'id': 'held123', 'name': 'SENTINEL_HELD_NAME', 'stage': 'put', 'http_code': '500'}
 elif scenario == 'guard_get_fail':
     assert public['status'] == 'failure' and public['never_activate_guard']['failed'] == 1
-    assert private['never_activate_guard']['errors'][0] == {'id': 'held123', 'stage': 'get', 'http_code': '503'}
+    assert private['never_activate_guard']['errors'][0] == {'id': 'held123', 'name': '', 'stage': 'get', 'http_code': '503'}
 elif scenario == 'guard_no_drift':
     assert public['status'] == 'success' and public['never_activate_guard']['corrected'] == 0
 elif scenario in ('guard_empty_nodes', 'guard_wrong_workflow', 'guard_missing_node', 'guard_duplicate_node', 'guard_unverified', 'guard_string_disabled'):
     assert public['status'] == 'failure' and public['never_activate_guard']['corrected'] == 0
-    assert private['never_activate_guard']['errors'][0] == {'id': 'held123', 'stage': 'verify', 'http_code': 'verification_failed'}
+    assert private['never_activate_guard']['errors'][0] == {'id': 'held123', 'name': 'SENTINEL_HELD_NAME', 'stage': 'verify', 'http_code': 'verification_failed'}
 elif scenario == 'guard_missing_identity':
     assert public['status'] == 'failure' and public['never_activate_guard']['corrected'] == 0
-    assert private['never_activate_guard']['errors'][0] == {'id': 'held123', 'stage': 'parse', 'http_code': 'invalid_response'}
+    assert private['never_activate_guard']['errors'][0] == {'id': 'held123', 'name': 'SENTINEL_HELD_NAME', 'stage': 'parse', 'http_code': 'invalid_response'}
 PY
 }
 

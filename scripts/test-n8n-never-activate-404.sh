@@ -88,3 +88,52 @@ for held in hmPe3xreM9DrSWNA 3pcsKsjQIGSwlpJo J3IloUaJgbH6wodE GqGjwgxsgket8IHy 
   grep -qE "^$held  " "$repo/config/never-activate.txt" || { echo "FAIL $held missing from config/never-activate.txt"; exit 1; }
 done
 echo "PASS the five held OpsJuice workflows are listed"
+
+# All five start on. Each must be unpublished, read back off and named in the private report; one that refuses
+# (403) or that still reads on must fail the run and be named, while the other four still go off.
+FIVE="hmPe3xreM9DrSWNA 3pcsKsjQIGSwlpJo J3IloUaJgbH6wodE GqGjwgxsgket8IHy ltdVduSwMS5ECS1B"
+t3="$(mktemp -d "${TMPDIR:-/tmp}/n8n-five-test.XXXXXXXX")"
+trap 'rm -rf -- "$t" "$t2" "$t3"' EXIT
+mkdir -p "$t3/bin" "$t3/project/scripts" "$t3/project/config" "$t3/project/data" "$t3/project/core/STATE"
+cp "$repo/scripts/n8n-activate.sh" "$t3/project/scripts/"
+grep -E "^(${FIVE// /|})  " "$repo/config/never-activate.txt" > "$t3/project/config/never-activate.txt"
+cat > "$t3/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+out=/dev/null; method=GET
+while [ "$#" -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -X) method="$2"; shift 2 ;; -H|-w|--data-urlencode|--data-binary) shift 2 ;; *) url="$1"; shift ;; esac; done
+echo "$method $url" >> "$FIVE_DIR/calls"
+id="${url%/deactivate}"; id="${id##*/}"; code=200
+case "$method $url" in
+  "POST "*/deactivate)
+    if [ "$id" = "$REFUSES" ]; then code=403; elif [ "$id" != "$STAYS_ON" ]; then touch "$FIVE_DIR/off-$id"; fi
+    printf '{}' > "$out" ;;
+  "GET "*/workflows/*)
+    on=true; [ ! -e "$FIVE_DIR/off-$id" ] || on=false
+    printf '{"id":"%s","name":"name of %s","active":%s,"nodes":[],"connections":{},"settings":{}}' "$id" "$id" "$on" > "$out" ;;
+  "GET "*/workflows*) printf '{"data":[],"nextCursor":null}' > "$out" ;;
+  *) printf '{}' > "$out"; code=599 ;;
+esac
+printf '%s' "$code"
+STUB
+chmod +x "$t3/bin/curl"
+five_run() {
+  local label="$1" refuses="$2" stays_on="$3" want_rc="$4" rc=0
+  rm -f "$t3"/off-* "$t3/calls"
+  (cd "$t3/project" && FIVE_DIR="$t3" REFUSES="$refuses" STAYS_ON="$stays_on" PATH="$t3/bin:$PATH" N8N_URL=https://invalid.example N8N_API_KEY=fake \
+    GITHUB_RUN_ID=t3 GITHUB_RUN_ATTEMPT=1 N8N_PUBLIC_REPORT="$t3/project/data/s.json" \
+    N8N_PRIVATE_REPORT="$t3/project/core/STATE/r.json" bash scripts/n8n-activate.sh) > "$t3/log" 2>&1 || rc=$?
+  [ "$rc" -eq "$want_rc" ] || { echo "FAIL five, $label: rc=$rc want $want_rc"; cat "$t3/log"; exit 1; }
+  ! grep -q '/activate$' "$t3/calls" || { echo "FAIL five, $label: one was activated"; exit 1; }
+  python3 - "$t3/project/core/STATE/r.json" "$refuses$stays_on" "$FIVE" <<'PY'
+import json, sys
+report, bad, five = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3].split()
+off = {(x['id'], x['name']) for x in report['deactivated_detail']}
+assert off == {(i, 'name of ' + i) for i in five if i != bad}, off
+assert report['status'] == ('failure' if bad else 'success')
+assert [(e['id'], e['name']) for e in report['never_activate_guard']['errors']] == ([(bad, 'name of ' + bad)] if bad else [])
+PY
+  echo "PASS five, $label"
+}
+five_run "all on, all go off and are named" "" "" 0
+five_run "one unpublish refused (403): run fails and names it" J3IloUaJgbH6wodE "" 1
+five_run "one still on after unpublish: run fails and names it" "" GqGjwgxsgket8IHy 1

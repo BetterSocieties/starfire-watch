@@ -122,10 +122,10 @@ PY
 }
 
 record_guard_error() {
-  python3 - "$guard_errors" "$1" "$2" "$3" <<'PY'
+  python3 - "$guard_errors" "$1" "$2" "$3" "$guard_name" <<'PY'
 import json, sys
 with open(sys.argv[1], 'a') as out:
-    out.write(json.dumps({'id': sys.argv[2], 'stage': sys.argv[3],
+    out.write(json.dumps({'id': sys.argv[2], 'name': sys.argv[5], 'stage': sys.argv[3],
                           'http_code': sys.argv[4]}) + '\n')
 PY
 }
@@ -235,12 +235,22 @@ fi
 for id in "${NEVER_IDS[@]}"; do
   [ -z "$id" ] && continue
   guard_checked=$((guard_checked+1))
+  # The name goes to the private report only, so a failed line says which workflow it was.
+  guard_name=""
   code=$(request "$tmp/guard-get.json" "$API/workflows/$id")
   # 404 means the workflow no longer exists on the pod, so it cannot fire. Any other non-200 stays a failure.
   if [ "$code" = 404 ]; then guard_absent=$((guard_absent+1)); continue; fi
   if [ "$code" != 200 ]; then
     guard_failed=$((guard_failed+1)); record_guard_error "$id" get "$code"; continue
   fi
+  guard_name=$(python3 - "$tmp/guard-get.json" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get('name') or '')
+except (ValueError, AttributeError):
+    print('')
+PY
+)
   if [ "$(switch_state "$tmp/guard-get.json" "$id")" = on ]; then
     code=$(request "$tmp/deactivate.json" -X POST "$API/workflows/$id/deactivate")
     if [ "$code" != 200 ]; then
@@ -252,7 +262,7 @@ for id in "${NEVER_IDS[@]}"; do
         guard_failed=$((guard_failed+1)); record_guard_error "$id" deactivate-verify "$code"; continue
       fi
       if [ "$(switch_state "$tmp/guard-get.json" "$id")" = off ]; then
-        record_switch "$deactivated_detail" "$id" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("name") or "")' "$tmp/guard-get.json")"
+        record_switch "$deactivated_detail" "$id" "$guard_name"
       else
         guard_failed=$((guard_failed+1)); record_guard_error "$id" deactivate-verify still_on
       fi

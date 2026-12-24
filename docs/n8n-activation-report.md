@@ -17,8 +17,9 @@ fails. The guard first switches off any listed workflow that is on, with its own
 Switching off removes the workflow's webhook and stops its schedule or polling, so
 nothing new starts. The private report names each workflow the run switched on
 (`activated_detail`) or off (`deactivated_detail`). A failed switch-off is recorded
-in the guard's errors as `deactivate` or `deactivate-verify`. A guard correction counts only after a successful PUT and a read-back
-that confirms automatic triggers are disabled. The report still records
+in the guard's errors as `deactivate` or `deactivate-verify`. Every guard error carries the
+workflow's ID and name; the name is empty only when the first read of that workflow failed. A guard
+correction counts only after a successful PUT and a read-back that confirms automatic triggers are disabled. The report still records
 partial counts and failure status. Publishing checks that both files have the
 current Actions run ID, run attempt, and matching timestamps/status. It pushes private detail
 first through core's established retry/rebase helper and fails the job if that
