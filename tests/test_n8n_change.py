@@ -22,6 +22,16 @@ CHANGE = {"id": "oj-test", "workflow_id": "WF1", "step": STEP, "old_commit": "a"
 
 
 def wf(code=OLD_CODE, other="x", active=True, position=(0, 0)):
+    w = saved(code, other, active, position)
+    w["activeVersion"] = published(w) if active else None
+    return w
+
+
+def published(w):
+    return copy.deepcopy({"nodes": w["nodes"], "connections": w["connections"]})
+
+
+def saved(code, other, active, position):
     return {
         "id": "WF1", "name": "OpsJuice Stripe Payment", "active": active,
         "nodes": [
@@ -38,13 +48,20 @@ def wf(code=OLD_CODE, other="x", active=True, position=(0, 0)):
     }
 
 
-OLD, NEW = wf(), wf(NEW_CODE)
+def copy_on_main(code):  # starfire-core's saved copies hold no on or off state and no activeVersion
+    return {k: v for k, v in wf(code).items() if k in ("name", "nodes", "connections", "settings")}
+
+
+OLD, NEW = copy_on_main(OLD_CODE), copy_on_main(NEW_CODE)
 
 
 class Pod:
-    """A stand-in n8n holding one workflow. `put_code` and `get_after_put` let a test make it misbehave."""
+    """A stand-in n8n holding one workflow. Like n8n 2.x it saves first and publishes after. `first_put`
+    makes the first save misbehave: "refused" (saved, not published, 400), "not published" (the same with a
+    200), "no answer" and "cut off" (saved and published, but the answer never comes back)."""
 
-    def __init__(self, live, put_code=200, get_after_put=None, get_code=200, put_codes=None):
+    def __init__(self, live, put_code=200, get_after_put=None, get_code=200, put_codes=None, first_put=None):
+        self.first_put = first_put
         self.live = copy.deepcopy(live)
         self.put_code, self.get_after_put, self.get_code = put_code, get_after_put, get_code
         self.put_codes = list(put_codes or [])
@@ -70,6 +87,15 @@ class Pod:
                 raise urllib.error.HTTPError(req.full_url, code, "no", {}, io.BytesIO(b'{"message":"pod-said-no"}'))
             assert set(body) <= set(m.SENT) and "active" not in body
             self.live.update(body)
+            odd = self.first_put if len(self.puts) == 1 else None
+            if odd == "refused":
+                raise urllib.error.HTTPError(req.full_url, 400, "no", {}, io.BytesIO(b"{}"))
+            if self.live.get("active") and odd != "not published":
+                self.live["activeVersion"] = published(self.live)
+            if odd == "no answer":
+                raise TimeoutError()
+            if odd == "cut off":
+                raise ConnectionResetError()
             return Resp(self.live)
         raise AssertionError(req.get_method())
 
@@ -190,12 +216,45 @@ def test_backup_not_stored_saves_nothing(lists):
 
 
 # 6. n8n refuses the save: reported, nothing else tried
-def test_refused_save_is_reported_and_nothing_else_tried(lists):
+def test_refused_save_that_changed_nothing_is_read_back_and_nothing_else_tried(lists):
     pod = Pod(wf(), put_code=400)
     rep, _ = go(pod, lists)
-    assert rep["result"] == "stopped" and rep["failed_step"] == "save"
-    assert [c[0] for c in pod.calls] == ["GET", "PUT"]
+    assert rep["result"] == "stopped" and rep["failed_step"] == "save" and rep["active_after"] is True
+    assert [c[0] for c in pod.calls] == ["GET", "PUT", "GET"]
     assert "pod-said-no" not in json.dumps(rep)
+
+
+# n8n saves first and publishes after: a refusal or a 200 can leave new code saved and old code running
+@pytest.mark.parametrize("how", ["refused", "not published"])
+def test_saved_but_not_running_is_put_back_and_never_done(lists, how):
+    pod = Pod(wf(), first_put=how)
+    rep, _ = go(pod, lists)
+    assert rep["result"] == "failed" and rep["failed_step"] == "readback" and rep["restored"] is True
+    assert rep["checks"]["readback_running_version_right"] is False
+    assert [c[0] for c in pod.calls] == ["GET", "PUT", "GET", "PUT", "GET"]
+    for v in (pod.live, pod.live["activeVersion"]):
+        assert m.code_of(m.node_map(v)[STEP]) == OLD_CODE
+
+
+@pytest.mark.parametrize("how", ["no answer", "cut off"])
+def test_a_save_with_no_answer_is_settled_by_the_read_back(lists, how):
+    pod = Pod(wf(), first_put=how)
+    rep, _ = go(pod, lists)
+    assert rep["result"] == "done" and rep["checks"]["save_accepted"] is False
+    assert m.code_of(m.node_map(pod.live["activeVersion"])[STEP]) == NEW_CODE
+
+
+def test_running_version_that_is_not_the_saved_one_saves_nothing(lists):
+    other, half, unseen = wf(), wf(NEW_CODE), wf()
+    other["activeVersion"]["nodes"][2]["parameters"]["jsCode"] = "edited"
+    half["activeVersion"] = published(wf())          # new code saved, old code running: not "already live"
+    unseen["activeVersion"] = None                   # on, but n8n doesn't show what runs
+    for live in (other, half, unseen):
+        pod = Pod(live)
+        rep, store = go(pod, lists)
+        assert rep["result"] == "stopped" and rep["failed_step"] == "compare"
+        assert rep["checks"]["running_version_is_the_saved_one"] is False
+        assert pod.puts == [] and store.saved == {}
 
 
 # 7. Bad read-back: restore, then fail
@@ -209,7 +268,7 @@ def test_bad_readback_restores_the_old_copy_then_fails(lists):
     assert rep["checks"]["readback_settings_unchanged"] is False
     assert [c[0] for c in pod.calls] == ["GET", "PUT", "GET", "PUT", "GET"]
     assert m.code_of(m.node_map(pod.live)[STEP]) == OLD_CODE and rep["restored"] is True
-    assert len(pod.puts) == 2 and pod.puts[1]["nodes"] == OLD["nodes"][:0] + wf()["nodes"]
+    assert len(pod.puts) == 2 and pod.puts[1]["nodes"] == wf()["nodes"]
 
 
 def test_restore_that_fails_is_reported_and_not_retried(lists):
@@ -243,13 +302,14 @@ def test_scan_hit_stops_before_any_change_and_names_only_the_step(lists):
     assert rep["failed_step"] is None  # the copies carry no secret, so it reached the live read
     live = wf()
     live["nodes"][0]["parameters"]["auth"] = secret
-    old = wf()
+    live["activeVersion"] = published(live)
+    old = copy_on_main(OLD_CODE)
     old["nodes"][0]["parameters"]["auth"] = secret
-    new = wf(NEW_CODE)
+    new = copy_on_main(NEW_CODE)
     new["nodes"][0]["parameters"]["auth"] = secret
     pod = Pod(live)
     rep, store = go(pod, lists, scan=lambda text: secret in text, old=old, new=new)
-    assert rep["failed_step"] == "scan" and rep["steps_with_findings"] == ["Webhook"]
+    assert rep["failed_step"] == "scan" and rep["steps_with_findings"] == ["Webhook", "workflow settings"]
     assert pod.puts == [] and store.saved == {} and secret not in json.dumps(rep)
 
 

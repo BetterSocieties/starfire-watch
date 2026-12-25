@@ -15,7 +15,10 @@ change. The run, in order:
             email, phone or card number; a hit stops the run and names only the step
   backup    store the whole live workflow in starfire-core (private) and read that copy back
   save      PUT the live workflow with only the step's code changed
-  readback  GET it again: new code, everything else as before, on or off as before
+  readback  GET it again, whatever the save answered: new code, everything else as before, on or
+            off as before. n8n saves first and publishes after, so a refused save can still have
+            changed the saved copy, and the version that runs (activeVersion) can be an older one.
+            Both have to hold the new code. A refused save that changed nothing stops here
   restore   only when the read-back is wrong or can't be done: PUT the stored copy back once,
             read it back, and fail
 
@@ -26,6 +29,7 @@ scripts/n8n_secret_redact.py and scripts/own_addresses.py, from the --core check
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -60,7 +64,7 @@ def _call(method, wf_id, body=None, opener=None):
             return r.status, json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         return e.code, None
-    except (urllib.error.URLError, TimeoutError, ValueError):
+    except (OSError, http.client.HTTPException, ValueError):  # no answer, a cut one, or one that isn't JSON
         return 0, None
 
 
@@ -102,18 +106,31 @@ def differing_steps(live, ref, step):
     return sorted(set(out))
 
 
-def same_shape(after, before, step, new_code):
-    """The read-back: the step has the new code, and every other part is as it was before."""
+def running(wf):
+    """The version n8n runs, which can be older than the saved one. None when n8n doesn't show it."""
+    v = wf.get("activeVersion")
+    return v if isinstance(v, dict) and v.get("nodes") else None
+
+
+def step_and_others(after, before, step, new_code):
     na, nb = node_map(after), node_map(before)
-    checks = {"step_has_new_code": step in na and code_of(na[step]) == new_code}
     others = set(na) == set(nb) and all(na[n] == nb[n] for n in nb if n != step)
     if step in na and step in nb:
         pa = dict(na[step]); pb = dict(nb[step])
         pa["parameters"] = {k: v for k, v in (pa.get("parameters") or {}).items() if k != "jsCode"}
         pb["parameters"] = {k: v for k, v in (pb.get("parameters") or {}).items() if k != "jsCode"}
         others = others and pa == pb
-    checks["other_steps_unchanged"] = others
-    checks["connections_unchanged"] = after.get("connections") == before.get("connections")
+    return {"step_has_new_code": step in na and code_of(na[step]) == new_code, "other_steps_unchanged": others,
+            "connections_unchanged": after.get("connections") == before.get("connections")}
+
+
+def same_shape(after, before, step, new_code):
+    """The read-back: the step has the new code, and every other part is as it was before, in the
+    saved copy and, for a workflow that is on, in the version that runs."""
+    checks = step_and_others(after, before, step, new_code)
+    ra, rb = running(after), running(before)
+    checks["running_version_right"] = not before.get("active") or bool(
+        ra and rb and all(step_and_others(ra, rb, step, new_code).values()))
     checks["settings_unchanged"] = after.get("settings") == before.get("settings")
     checks["on_or_off_unchanged"] = bool(after.get("active")) == bool(before.get("active"))
     return checks
@@ -221,8 +238,14 @@ def run(change, old, new, lists, store, scan, opener=None, run_id="local"):
         live_code = code_of(node_map(live).get(step, {}))
         c["step_has_old_code"] = live_code == old_code
         c["live_step_had_new_code"] = live_code == new_code
+        # n8n runs activeVersion, not the saved steps: it has to be the same version, or nothing is saved
+        runs = running(live)
+        c["running_version_is_the_saved_one"] = not live.get("active") or bool(
+            runs and differing_steps(runs, old, step) == [] and runs.get("connections") == old.get("connections")
+            and code_of(node_map(runs).get(step, {})) == live_code)
         shape_ok = all(c[k] for k in ("steps_match_old_copy", "connections_match_old_copy",
-                                      "settings_match_old_copy", "name_matches_old_copy"))
+                                      "settings_match_old_copy", "name_matches_old_copy",
+                                      "running_version_is_the_saved_one"))
         if shape_ok and c["live_step_had_new_code"]:
             rep["result"] = "already_live"
             return rep
@@ -246,11 +269,13 @@ def run(change, old, new, lists, store, scan, opener=None, run_id="local"):
         node_map(body)[step]["parameters"]["jsCode"] = new_code
         code, _ = _call("PUT", wf_id, body, opener=opener)
         c["save_accepted"] = code == 200
-        if not c["save_accepted"]:
-            raise Stop("save", f"n8n refused the save: HTTP {code}")
 
-        code, after = _call("GET", wf_id, opener=opener)
-        rb = same_shape(after, live, step, new_code) if code == 200 and isinstance(after, dict) else {"read": False}
+        got, after = _call("GET", wf_id, opener=opener)
+        read = got == 200 and isinstance(after, dict)
+        if not c["save_accepted"] and read and all(same_shape(after, live, step, old_code).values()):
+            rep["active_after"] = bool(after.get("active"))
+            raise Stop("save", f"n8n refused the save: HTTP {code}, and the read-back shows nothing changed")
+        rb = same_shape(after, live, step, new_code) if read else {"read": False}
         rep["active_after"] = None if "read" in rb else bool(after.get("active"))
         c.update({f"readback_{k}": v for k, v in rb.items()})
         if "read" not in rb and all(rb.values()):
@@ -262,9 +287,7 @@ def run(change, old, new, lists, store, scan, opener=None, run_id="local"):
         code, _ = _call("PUT", wf_id, old_body, opener=opener)
         code2, back = _call("GET", wf_id, opener=opener) if code == 200 else (0, None)
         rep["restored"] = bool(code2 == 200 and isinstance(back, dict)
-                               and same_shape(back, live, step, old_code) == dict.fromkeys(
-                                   ("step_has_new_code", "other_steps_unchanged", "connections_unchanged",
-                                    "settings_unchanged", "on_or_off_unchanged"), True))
+                               and all(same_shape(back, live, step, old_code).values()))
         if isinstance(back, dict):
             rep["active_after"] = bool(back.get("active"))
         raise Stop("readback", "the read-back was wrong; the stored copy was put back" if rep["restored"]
