@@ -18,8 +18,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CORE_COMMIT: ""  # PR 8021's merge commit on starfire-core main; filled in after that merge
-  WORKER_BLOB: d1d7a3461b5ff8eb5b8a0ee120d29c4a9e681e9d  # worker.js the judge passed (PR 8021)
+  CORE_COMMIT: eed3ba2024448155e99d37cf5c4d09708d6c9e35  # PR 8023's merge commit on starfire-core main
+  WORKER_BLOB: 8ce30aa66038364dc5cffdc18d1f9aae63a2abda  # worker.js the judge passed (PR 8023)
   LIVE_BLOB: b9351b1a1d5ba961459d9127766bc792bc6a8ba7    # worker.js on main before 8021 (last changed d174f69e8e)
   WRANGLER_TOML_BLOB: ac7e02c759c15b7a4ba48d6d6b9e0ad8b70bf248  # wrangler.toml, same at 8021 and on main
   WORKER_DIR: cf-workers/oj-report-renderer
