@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CORE_COMMIT: ""  # PR 8019's merge commit on starfire-core main; filled in after that merge
+  CORE_COMMIT: "47a6de4ad1755f4d1e96ebf86c104382bf899aaf"  # PR 8019's merge commit on starfire-core main; filled in after that merge
   WORKER_BLOB: d4932162aea9f7fd4bcbb01a9c9a5228ab1fb1bf
   MSA_TEXT_BLOB: 75084d0359cf555b94332eafd8105f1aa59214ab
   WRANGLER_TOML_BLOB: 59b8818f2197d4d03ad9e10b3c913ecbf381320b
