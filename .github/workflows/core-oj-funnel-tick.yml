@@ -51,6 +51,13 @@ jobs:
       STARFIRE_VAULT_BEARER: ${{ secrets.VAULT_BEARER }}
       TWIN_REF: ${{ inputs.core_ref || 'main' }}
     steps:
+      - name: A real run uses starfire-core main only
+        env:
+          CORE_REF: ${{ inputs.core_ref }}
+          MODE: ${{ (github.event_name == 'schedule' || inputs.clock == 'cloudflare') && (vars.OJ_FUNNEL_SCHEDULE_MODE || 'dry') || inputs.mode }}
+        run: |
+          # older code can lack a stop that main has (the contact forms stop, PR 8068), so a real run never starts from another ref
+          if [ "$MODE" = "live" ] && [ "${CORE_REF:-main}" != "main" ]; then echo "::error::a real run uses starfire-core main only"; exit 1; fi
       - uses: actions/checkout@v4
       - name: Checkout starfire-core
         uses: actions/checkout@v4
