@@ -1,0 +1,192 @@
+# Puts the OpsJuice report page with the plan pay links live: deploys the Worker oj-report-renderer
+# from one pinned starfire-core commit (PR 8021's merge commit), uploading worker.js as it stands.
+# Before it changes anything it reads the live worker.js and stops unless it is byte for byte the
+# copy main last recorded, because that bundle has been edited by hand on the platform before.
+# It runs once, on the push to main that changes this file, and never again on its own: no timer,
+# no pull request trigger, no manual start, no retry and no automatic rollback.
+name: core-oj-report-renderer-deploy
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/core-oj-report-renderer-deploy.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-oj-report-renderer-deploy
+  cancel-in-progress: false
+
+env:
+  CORE_COMMIT: eed3ba2024448155e99d37cf5c4d09708d6c9e35  # PR 8023's merge commit on starfire-core main
+  WORKER_BLOB: 8ce30aa66038364dc5cffdc18d1f9aae63a2abda  # worker.js the judge passed (PR 8023)
+  LIVE_BLOB: b9351b1a1d5ba961459d9127766bc792bc6a8ba7    # worker.js on main before 8021 (last changed d174f69e8e)
+  WRANGLER_TOML_BLOB: ac7e02c759c15b7a4ba48d6d6b9e0ad8b70bf248  # wrangler.toml, same at 8021 and on main
+  WORKER_DIR: cf-workers/oj-report-renderer
+  READ_UUID: 00000000-0000-4000-8000-000000000000
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      STARFIRE_VAULT_URL: https://starfire-vault.dark-wildflower-46d6.workers.dev
+      STARFIRE_VAULT_BEARER: ${{ secrets.VAULT_BEARER }}
+    steps:
+      - name: start
+        run: echo "STARTED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - name: pin is set
+        id: pin_set
+        run: |
+          [[ "$CORE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::CORE_COMMIT is not a full commit hash"; exit 1; }
+      - name: checkout pinned starfire-core
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          repository: BetterSocieties/starfire-core
+          token: ${{ secrets.GH_PAT }}
+          ref: ${{ env.CORE_COMMIT }}
+          path: core
+          fetch-depth: 1
+      - name: code is the passed renderer
+        id: pins
+        run: |
+          [ "$(git -C core rev-parse HEAD)" = "$CORE_COMMIT" ] || { echo "::error::checked out commit differs from the pin"; exit 1; }
+          [ "$(git -C core rev-parse HEAD:$WORKER_DIR/worker.js)" = "$WORKER_BLOB" ] || { echo "::error::worker.js differs from the passed hash"; exit 1; }
+          [ "$(git -C core rev-parse HEAD:$WORKER_DIR/wrangler.toml)" = "$WRANGLER_TOML_BLOB" ] || { echo "::error::wrangler.toml differs from the passed hash"; exit 1; }
+          echo "commit, worker.js and wrangler.toml match the pins"
+      - name: token reads the Worker
+        id: token
+        run: |
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            exec python3 scripts/oj-renderer-worker.py check "$RUNNER_TEMP/reach.json"
+          '
+      - name: node
+        id: node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: renderer tests
+        id: test
+        working-directory: core/${{ env.WORKER_DIR }}
+        run: |
+          rc=0
+          node --test worker.test.mjs > "$RUNNER_TEMP/test.log" 2>&1 || rc=$?
+          grep -E '^ℹ (tests|pass|fail) [0-9]+$' "$RUNNER_TEMP/test.log" || true
+          exit $rc
+      - name: live bundle is what main recorded
+        id: live
+        run: |
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            exec python3 scripts/oj-renderer-worker.py live "$RUNNER_TEMP/live-before.json"
+          '
+          python3 -c 'import json,os,sys; b=json.load(open(os.environ["RUNNER_TEMP"]+"/live-before.json"))["blob"]; sys.exit(0 if b==os.environ["LIVE_BLOB"] else "live worker.js differs from what main recorded: nothing deployed")'
+      - name: settings before
+        id: before
+        run: |
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            exec python3 scripts/oj-renderer-worker.py snapshot "$RUNNER_TEMP/before.json"
+          '
+          # the page must still read oj-core: a live database id other than wrangler.toml's stops here, before the deploy
+          python3 scripts/oj-renderer-worker.py db "$RUNNER_TEMP/before.json" "core/$WORKER_DIR/wrangler.toml"
+      - name: deploy
+        id: deploy
+        run: |
+          rc=0
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            cd "core/$WORKER_DIR"
+            exec npx --yes wrangler@4.160.1 deploy --no-bundle --keep-vars > "$RUNNER_TEMP/deploy.log" 2>&1
+          ' || rc=$?
+          # a count only: the deploy log stays on the runner
+          echo "deploy: rc=$rc error_lines=$(grep -c -E '\[ERROR\]|^✘' "$RUNNER_TEMP/deploy.log" || true)"
+          exit $rc
+      - name: settings after
+        id: after
+        run: |
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            exec python3 scripts/oj-renderer-worker.py snapshot "$RUNNER_TEMP/after.json"
+          '
+          python3 scripts/oj-renderer-worker.py same "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
+      - name: read back
+        id: readback
+        run: |
+          bash core/scripts/with-vault-env.sh CLOUDFLARE_OJ_WORKERS_TOKEN -- bash -c '
+            export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_OJ_WORKERS_TOKEN"
+            exec python3 scripts/oj-renderer-worker.py live "$RUNNER_TEMP/live-after.json"
+          '
+          python3 - <<'PY'
+          import json, os, sys, urllib.error, urllib.request
+          tmp = os.environ["RUNNER_TEMP"]
+          live = json.load(open(f"{tmp}/live-after.json"))["blob"]
+          url = f"https://oj-report-renderer.dark-wildflower-46d6.workers.dev/report/{os.environ['READ_UUID']}"
+          try:
+              with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "starfire-watch-readback"}), timeout=20) as r:
+                  code, body = r.status, r.read(20000)
+          except urllib.error.HTTPError as e:
+              code, body = e.code, e.read(20000)
+          except Exception:
+              code, body = 0, b""
+          page = "report_not_found" if b"Report not found" in body else "other"
+          out = {"live_blob_matches": live == os.environ["WORKER_BLOB"], "made_up_id": {"status": code, "page": page}}
+          print(f"live worker.js matches the pin: {out['live_blob_matches']}; made-up id: {code} {page}")
+          json.dump(out, open(f"{tmp}/readback.json", "w"))
+          sys.exit(0 if out["live_blob_matches"] and code == 404 and page == "report_not_found" else 1)
+          PY
+      - name: checkout starfire-core main for the report
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@v4
+        with:
+          repository: BetterSocieties/starfire-core
+          ref: main
+          token: ${{ secrets.GH_PAT }}
+          path: core-main
+          fetch-depth: 0
+          sparse-checkout: |
+            STATE/oj-report-renderer-deploy-report.json
+            scripts/push-to-main.sh
+          sparse-checkout-cone-mode: false
+      - name: report
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOMES: ${{ toJSON(steps) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, time
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          steps = json.loads(os.environ["OUTCOMES"])
+          order = ["pin_set", "checkout", "pins", "token", "node", "test", "live", "before", "deploy", "after", "readback"]
+          failed = next((s for s in order if steps.get(s, {}).get("outcome") != "success"), None)
+          def load(n):
+              p = tmp / n
+              return json.loads(p.read_text()) if p.exists() else None
+          before, after = load("before.json"), load("after.json")
+          report = {
+              "commit": os.environ["CORE_COMMIT"],
+              "worker_js_blob": os.environ["WORKER_BLOB"],
+              "expected_live_blob": os.environ["LIVE_BLOB"],
+              "live_before": load("live-before.json"),
+              "previous_version_id": (before or {}).get("active_version_id"),
+              "version_id": (after or {}).get("active_version_id"),
+              "readback": load("readback.json"),
+              "key_reach": load("reach.json"),
+              "result": "done" if failed is None else "failed",
+              "failed_step": failed,
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "started_utc": os.environ["STARTED_UTC"],
+              "ended_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+          }
+          pathlib.Path("core-main/STATE").mkdir(exist_ok=True)
+          pathlib.Path("core-main/STATE/oj-report-renderer-deploy-report.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(f"result={report['result']} failed_step={failed}")
+          PY
+          git -C core-main config user.name starfire-watch
+          git -C core-main config user.email actions@users.noreply.github.com
+          git -C core-main add STATE/oj-report-renderer-deploy-report.json
+          git -C core-main commit -q -m "OJ report renderer deploy report $GITHUB_RUN_ID"
+          (cd core-main && bash scripts/push-to-main.sh >/dev/null 2>&1) || { echo "report push failed" >&2; exit 1; }
