@@ -1,7 +1,7 @@
 # Workflows listed here (one id per line, non-# lines only) must never be turned active by
-# scripts/n8n-activate.sh, and this job must also force their automatic trigger nodes (any
-# trigger type that is not the manual trigger) back to disabled if it finds them enabled, on
-# every run.
+# scripts/n8n-activate.sh. On every run this job switches a listed workflow off if it is on,
+# reads it back, and also forces its automatic trigger nodes (any trigger type that is not the
+# manual trigger) back to disabled if it finds them enabled.
 #
 # This is a POLICY list: workflows someone deliberately stopped and does not want this job
 # undoing. It is a different thing from the SKIP_IDS array inside n8n-activate.sh itself,
@@ -74,3 +74,8 @@ jD6QYJGrhXQmPKzf  OJ-DFY-Upsell-Sequence. Held 2026-11-22 by Duet ruling: rewrit
 HKNLfLOXI7s73iX0  OJ-Upsell-Engine. Held 2026-11-22 by Duet ruling: it sells upsell products that are not in the current offer file and carries raw Stripe payment links, so it stays off. It comes off this list only when Duet rules it has passed, which needs those products listed in the offer file first or the workflow retired.
 dC3YOgt4DmM4n6cP  OJ-Assessment-Engine. Held 2026-11-22 by Duet ruling, REASON CORRECTED 2026-11-22 06:08 by Duet itself: its 5:00 AM ruling was that this engine stays OFF until it is rewritten, because it carries Annie wording and fires from the dead Retell line; the first wording of this line, written the same morning, said the opposite and was wrong. Switched off on the pod 2026-11-22 and read back inactive, and this job's guard disabling its Retell webhook trigger is intended. It comes off this list only when Duet rules its rewrite has passed.
 bHB4yRtnwFzKoOxr  OJ-Retainer-Proposal-v4. Held 2026-11-22 by Duet ruling: found in the workflows 6 to 11 audit carrying 3 raw Stripe payment links (buy.stripe.com) in its TIERS instead of /buy/<plan> links, so it goes on this list and is switched off the same way. It comes off this list only when Duet rules it has passed, after a rewrite to the offer file and a read-back.
+hmPe3xreM9DrSWNA  OJ No-Booking Nudge. Held 2026-12-23 by the owner's order: the text it sends is out of date, so it stays off until that is fixed. It comes off this list only when the fixed text is loaded on the pod and has passed the OpsJuice judge.
+3pcsKsjQIGSwlpJo  OJ No-Show Nudge. Held 2026-12-23, same order, same reason and same release as the line above.
+J3IloUaJgbH6wodE  OpsJuice Reply Poller. Held 2026-12-23, same order, same reason and same release as the OJ No-Booking Nudge line.
+GqGjwgxsgket8IHy  OJ-Ops-Client-Health-Score. Held 2026-12-24 by the OpsJuice manager on the judge's ruling: its live copy still has a drafting step that has to go. It comes off this list only when the fixed copy is loaded on the pod and has passed the OpsJuice judge.
+ltdVduSwMS5ECS1B  OJ-Ops-Monthly-Performance. Held 2026-12-24, same ruling, same reason and same release as the line above.

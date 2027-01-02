@@ -39,7 +39,7 @@ run 401 1 'NEVER-ACTIVATE GUARD: checked=1 corrected=0 failed=1 absent=0'
 run 403 1 'NEVER-ACTIVATE GUARD: checked=1 corrected=0 failed=1 absent=0'
 
 # Regression: qvpWsiLdpnb55vtt (OJ ReplyJudge, held 2026-10-15) must be skipped when inactive and
-# have its automatic triggers forced disabled when active. The guard must never activate it.
+# be switched off and have its automatic triggers forced disabled when active. The guard must never activate it.
 t2="$(mktemp -d "${TMPDIR:-/tmp}/n8n-qvp-test.XXXXXXXX")"
 trap 'rm -rf -- "$t" "$t2"' EXIT
 mkdir -p "$t2/bin" "$t2/project/scripts" "$t2/project/config" "$t2/project/data" "$t2/project/core/STATE"
@@ -54,6 +54,7 @@ echo "$method $url" >> "$QVP_CALLS"
 case "$method $url" in
   "GET "*/workflows/qvpWsiLdpnb55vtt) cat "$QVP_STATE" > "$out"; printf 200 ;;
   "PUT "*/workflows/qvpWsiLdpnb55vtt) python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["id"]="qvpWsiLdpnb55vtt"; json.dump(d,open(sys.argv[2],"w"))' "${body#@}" "$QVP_STATE"; cat "$QVP_STATE" > "$out"; printf 200 ;;
+  "POST "*/workflows/qvpWsiLdpnb55vtt/deactivate) sed -i 's/"active": *true/"active":false/' "$QVP_STATE"; cat "$QVP_STATE" > "$out"; printf 200 ;;
   *"/activate"*) echo "ACTIVATED $url" >> "$QVP_CALLS"; printf '{}' > "$out"; printf 200 ;;
   "GET "*/workflows*) printf '{"data":[{"id":"qvpWsiLdpnb55vtt","name":"PROD-OJ-ReplyJudge-WriteVerdict-v1.1","active":%s}],"nextCursor":null}' "$QVP_ACTIVE" > "$out"; printf 200 ;;
   *) printf '{}' > "$out"; printf 599 ;;
@@ -77,6 +78,62 @@ echo "PASS qvpWsiLdpnb55vtt: guard checks it, forces triggers disabled, never ac
 ACTIVE="${INACTIVE/\"active\":false/\"active\":true}"
 qvp_run "$ACTIVE" true
 grep -qF 'NEVER-ACTIVATE GUARD: checked=1 corrected=1 failed=0 absent=0' "$t2/log" || { echo "FAIL qvp active: guard did not correct it"; cat "$t2/log"; exit 1; }
+grep -q '^POST .*qvpWsiLdpnb55vtt/deactivate$' "$t2/calls" || { echo "FAIL qvp active: never switched off"; cat "$t2/calls"; exit 1; }
 grep -qF 'never_activate_policy=1' "$t2/log" || { echo "FAIL qvp active: not skipped by policy"; cat "$t2/log"; exit 1; }
 python3 -c 'import json,sys; n=json.load(open(sys.argv[1]))["nodes"]; assert all(x["disabled"] is True for x in n), n' "$t2/state.json" || { echo "FAIL qvp active: triggers not disabled"; exit 1; }
-echo "PASS qvpWsiLdpnb55vtt active=true: no activate call, triggers forced disabled"
+echo "PASS qvpWsiLdpnb55vtt active=true: no activate call, switched off, triggers forced disabled"
+
+# The five OpsJuice workflows held on 2026-12-23 and 2026-12-24 stay on the list until their fixed text is judged.
+for held in hmPe3xreM9DrSWNA 3pcsKsjQIGSwlpJo J3IloUaJgbH6wodE GqGjwgxsgket8IHy ltdVduSwMS5ECS1B; do
+  grep -qE "^$held  " "$repo/config/never-activate.txt" || { echo "FAIL $held missing from config/never-activate.txt"; exit 1; }
+done
+echo "PASS the five held OpsJuice workflows are listed"
+
+# All five start on. Each must be unpublished, read back off and named in the private report; one that refuses
+# (403) or that still reads on must fail the run and be named, while the other four still go off.
+FIVE="hmPe3xreM9DrSWNA 3pcsKsjQIGSwlpJo J3IloUaJgbH6wodE GqGjwgxsgket8IHy ltdVduSwMS5ECS1B"
+t3="$(mktemp -d "${TMPDIR:-/tmp}/n8n-five-test.XXXXXXXX")"
+trap 'rm -rf -- "$t" "$t2" "$t3"' EXIT
+mkdir -p "$t3/bin" "$t3/project/scripts" "$t3/project/config" "$t3/project/data" "$t3/project/core/STATE"
+cp "$repo/scripts/n8n-activate.sh" "$t3/project/scripts/"
+grep -E "^(${FIVE// /|})  " "$repo/config/never-activate.txt" > "$t3/project/config/never-activate.txt"
+cat > "$t3/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+out=/dev/null; method=GET
+while [ "$#" -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -X) method="$2"; shift 2 ;; -H|-w|--data-urlencode|--data-binary) shift 2 ;; *) url="$1"; shift ;; esac; done
+echo "$method $url" >> "$FIVE_DIR/calls"
+id="${url%/deactivate}"; id="${id##*/}"; code=200
+case "$method $url" in
+  "POST "*/deactivate)
+    if [ "$id" = "$REFUSES" ]; then code=403; elif [ "$id" != "$STAYS_ON" ]; then touch "$FIVE_DIR/off-$id"; fi
+    printf '{}' > "$out" ;;
+  "GET "*/workflows/*)
+    on=true; [ ! -e "$FIVE_DIR/off-$id" ] || on=false
+    printf '{"id":"%s","name":"name of %s","active":%s,"nodes":[],"connections":{},"settings":{}}' "$id" "$id" "$on" > "$out" ;;
+  "GET "*/workflows*) printf '{"data":[],"nextCursor":null}' > "$out" ;;
+  *) printf '{}' > "$out"; code=599 ;;
+esac
+printf '%s' "$code"
+STUB
+chmod +x "$t3/bin/curl"
+five_run() {
+  local label="$1" refuses="$2" stays_on="$3" want_rc="$4" rc=0
+  rm -f "$t3"/off-* "$t3/calls"
+  (cd "$t3/project" && FIVE_DIR="$t3" REFUSES="$refuses" STAYS_ON="$stays_on" PATH="$t3/bin:$PATH" N8N_URL=https://invalid.example N8N_API_KEY=fake \
+    GITHUB_RUN_ID=t3 GITHUB_RUN_ATTEMPT=1 N8N_PUBLIC_REPORT="$t3/project/data/s.json" \
+    N8N_PRIVATE_REPORT="$t3/project/core/STATE/r.json" bash scripts/n8n-activate.sh) > "$t3/log" 2>&1 || rc=$?
+  [ "$rc" -eq "$want_rc" ] || { echo "FAIL five, $label: rc=$rc want $want_rc"; cat "$t3/log"; exit 1; }
+  ! grep -q '/activate$' "$t3/calls" || { echo "FAIL five, $label: one was activated"; exit 1; }
+  python3 - "$t3/project/core/STATE/r.json" "$refuses$stays_on" "$FIVE" <<'PY'
+import json, sys
+report, bad, five = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3].split()
+off = {(x['id'], x['name']) for x in report['deactivated_detail']}
+assert off == {(i, 'name of ' + i) for i in five if i != bad}, off
+assert report['status'] == ('failure' if bad else 'success')
+assert [(e['id'], e['name']) for e in report['never_activate_guard']['errors']] == ([(bad, 'name of ' + bad)] if bad else [])
+PY
+  echo "PASS five, $label"
+}
+five_run "all on, all go off and are named" "" "" 0
+five_run "one unpublish refused (403): run fails and names it" J3IloUaJgbH6wodE "" 1
+five_run "one still on after unpublish: run fails and names it" "" GqGjwgxsgket8IHy 1
