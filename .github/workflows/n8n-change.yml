@@ -1,0 +1,104 @@
+# Puts one checked change into one live n8n workflow: the step and the two starfire-core copies
+# named in config/n8n-changes/oj-retainer-onboarding-v4.json. It runs once, on the push to main that
+# changes that file, and never again on its own: no timer, no pull request trigger, no manual start,
+# no retry. scripts/n8n-change.py does the work and says in its header what it checks; it never
+# switches a workflow on or off, and it puts the stored copy back only after a wrong read-back.
+# Nothing n8n sends back, no key and no workflow text is printed: this repo is public. The stored
+# copy and the report go to starfire-core main, which is private.
+name: n8n-change
+on:
+  push:
+    branches: [main]
+    paths: ["config/n8n-changes/oj-retainer-onboarding-v4.json"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: n8n-pod-mutations
+  cancel-in-progress: false
+
+env:
+  CHANGE: config/n8n-changes/oj-retainer-onboarding-v4.json
+
+jobs:
+  change:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: start
+        run: echo "STARTED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - name: checkout starfire-core main
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          repository: BetterSocieties/starfire-core
+          ref: main
+          token: ${{ secrets.GH_PAT }}
+          path: core
+          fetch-depth: 0
+      - name: offline tests
+        id: test
+        env:
+          STARFIRE_CORE: core   # the scan test runs on the same detectors the change uses
+        run: |
+          pip install --quiet pytest==8.3.4
+          python3 -m pytest -q -p no:cacheprovider tests/test_n8n_change.py
+      - name: the two copies are the ones named
+        id: copies
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          c = json.load(open(os.environ["CHANGE"]))
+          tmp = os.environ["RUNNER_TEMP"]
+          for side in ("old", "new"):
+              blob = subprocess.run(["git", "-C", "core", "rev-parse", f"{c[side + '_commit']}:{c['file']}"],
+                                    capture_output=True, text=True).stdout.strip()
+              if blob != c[side + "_blob"]:
+                  sys.exit(f"the {side} copy at its commit is not the named blob: nothing changed")
+              data = subprocess.run(["git", "-C", "core", "cat-file", "blob", blob], capture_output=True, check=True).stdout
+              open(f"{tmp}/{side}.json", "wb").write(data)
+          print("both copies match their named blobs")
+          PY
+      - name: change the step
+        id: change
+        env:
+          N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+        run: |
+          [ -n "$N8N_API_KEY" ] || { echo "::error::missing n8n API key"; exit 1; }
+          export N8N_URL="$(cat core/config/n8n-cloud-url)"
+          git -C core config user.name starfire-watch
+          git -C core config user.email actions@users.noreply.github.com
+          python3 scripts/n8n-change.py run "$CHANGE" "$RUNNER_TEMP/old.json" "$RUNNER_TEMP/new.json" \
+            "$RUNNER_TEMP/change-report.json" \
+            --lists config/never-activate.txt core/config/deliberately-paused-workflows.txt \
+            --backup-dir core --core core
+      - name: report
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          OUTCOMES: ${{ toJSON(steps) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, time
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          steps = json.loads(os.environ["OUTCOMES"])
+          order = ["checkout", "test", "copies", "change"]
+          failed = next((s for s in order if steps.get(s, {}).get("outcome") != "success"), None)
+          p = tmp / "change-report.json"
+          inner = json.loads(p.read_text()) if p.exists() else {}
+          report = dict(inner,
+                        job_failed_step=failed,
+                        job_result="done" if failed is None else "failed",
+                        run_id=os.environ["GITHUB_RUN_ID"],
+                        started_utc=os.environ["STARTED_UTC"],
+                        ended_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+          pathlib.Path("core/STATE").mkdir(exist_ok=True)
+          pathlib.Path("core/STATE/n8n-change-report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          print(f"job_result={report['job_result']} job_failed_step={failed} result={inner.get('result')}")
+          PY
+          git -C core config user.name starfire-watch
+          git -C core config user.email actions@users.noreply.github.com
+          git -C core add STATE/n8n-change-report.json
+          git -C core commit -q -m "n8n change report $GITHUB_RUN_ID"
+          (cd core && bash scripts/push-to-main.sh >/dev/null 2>&1) || { echo "report push failed" >&2; exit 1; }

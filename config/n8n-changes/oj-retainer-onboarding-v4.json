@@ -1,0 +1,11 @@
+{
+  "id": "oj-retainer-onboarding-v4",
+  "about": "OpsJuice payment workflow: the step Prepare Retainer Result loses its oj-onboarding-v4 line (starfire-core PR 8001). Pushing a change to this file on main runs .github/workflows/n8n-change.yml once.",
+  "workflow_id": "Nf1O4HzxDnBJLrba",
+  "step": "Prepare Retainer Result",
+  "file": "n8n-workflows/oj-payment-attribution.json",
+  "old_commit": "9c2572401ba3211ee4e2d020856bf944b9aad07c",
+  "old_blob": "81e141be092bfb1162045a9cdea089532e6dec97",
+  "new_commit": "8238d4fbd97b239662c70e908d4ced53447878b1",
+  "new_blob": "ce3e64c499154725beef464c5f4f4063e360e146"
+}
